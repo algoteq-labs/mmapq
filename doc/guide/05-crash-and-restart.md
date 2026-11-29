@@ -9,8 +9,10 @@ failure or power loss. After a SIGKILL:
   types;
 - uncommitted tails stay invisible to consumers;
 - the queue keeps accepting appends;
-- a writer can rejoin its lane and recover its uncommitted tail (the
-  restart walk, [chapter 4](04-resequenced-commits.md)).
+- a writer can rejoin its lane and walk what it appended but never
+  committed (the restart walk, [chapter 4](04-resequenced-commits.md)).
+  **A rejoin never commits:** nothing appended before the crash becomes
+  visible to readers until the application commits it.
 
 Durability is across **process restarts, not power loss**: no commit path
 calls `msync`/`fsync`/`fdatasync`. The one synchronous writeback in the
@@ -41,7 +43,7 @@ no promise about the **bodies** of uncommitted records:
   batch lane the hint also needs each `append_reserved` buffer filled
   before the next is reserved.)
 
-The recipe for the restart walk:
+What the application does with the walk (the queue only provides it):
 
 1. Walk the lane's uncommitted iterator.
 2. **Validate each record before committing it**, with a check carried in
@@ -61,12 +63,13 @@ A batch lane has the same contract, and the library reports the batch a
 crash left open:
 
 - A crash while a batch is open — started but neither staged nor
-  committed — leaves it to the rejoin, which completes it to staged with
-  the messages it finds by their lengths.
+  committed — leaves it to the rejoin, which completes it to staged: it
+  writes the batch's message count from the messages it finds by their
+  lengths, so the lane is framed again. It does not commit it.
   `mmapq_indexed_batch_appender_join_completed_open_batch()` reports its
   offset once: the call clears the report, and a later rejoin does not
-  repeat it. The queue completed this batch, not the application: it may
-  lack messages the application meant to add.
+  repeat it. The queue completed this batch to staged, not the
+  application: it may lack messages the application meant to add.
 - Bodies are not guaranteed in any batch after a crash, including batches
   the application staged: a crash while a message is being written can
   leave its data partly written, and the store of a batch's message count
@@ -74,24 +77,26 @@ crash left open:
   before the crash can carry a partly written last message. Its count and
   every message length are complete.
 - No staged or discarded batch is ever removed. The uncommitted-batches
-  walk yields each of them — the batch the rejoin completed, and every
-  batch you staged, skipped or discarded — at every restart, until
+  walk yields each of them — the batch the rejoin completed to staged, and
+  every batch you staged, skipped or discarded — at every restart, until
   archiving passes them. A discarded batch comes back committable.
 
-The recipe for the restart:
+What the application does at a batch restart:
 
 1. Call `join_completed_open_batch()` first. If it reports an offset,
-   record it durably as completed by the queue before the writer appends
-   again.
+   record it durably as completed to staged by the queue before the
+   writer appends again.
 2. Walk `mmapq_indexed_batch_appender_uncommitted_batches_checked()`.
 3. Validate every batch's messages before committing the batch (for
    example a message count and checksum, or the application's own group id
-   and sequence numbers). Do not commit a batch the queue completed — at
-   this restart or an earlier one — unless that check proves it is the
-   batch you meant to write.
+   and sequence numbers). Do not commit a batch the queue completed to
+   staged — at this restart or an earlier one — unless that check proves it
+   is the batch you meant to write.
 4. Commit the batches that pass with
    `mmapq_indexed_batch_appender_commit_batch()` in your order, or skip
-   them; a skipped batch reappears.
+   them; a skipped batch reappears. Where the producer resumes — which
+   group comes next — is the application's to find from what is committed
+   (an example is at the end of [chapter 4](04-resequenced-commits.md)).
 
 ## The `--unset` restart procedure
 
@@ -122,8 +127,10 @@ The restart procedure:
    successful release changes exactly one bit of exactly one file, with
    checked synchronous writeback — not a power-loss guarantee.
 4. Restart the writer with `mmapq_indexed_queue_create_appender_with_id()`
-   on its lane; the join runs the lane's crash recovery and the restart
-   walk surfaces its uncommitted tail (recipe above).
+   on its lane. The join finds the end of the lane (on a batch lane it also
+   completes an open batch to staged) and commits nothing; the restart walk
+   then shows what the dead process appended but never committed. What to
+   do with it is the application's choice (above).
 
 The tool is a separate build that does not link libmmapq and never opens
 queue metadata — a damaged meta file does not prevent releasing a known ID.

@@ -11,9 +11,11 @@ queue is the sequencer.
 ## What happens when a writer dies halfway
 
 Nothing special. A writer that is SIGKILLed between one instruction and the
-next loses only its uncommitted tail; every committed message is intact and
-readers never see a partial one. Recovery is a deterministic scan, not a
-repair — and any process can re-read the whole history from any index.
+next leaves every committed message intact, and readers never see a partial
+one. What it appended but had not committed stays invisible: the queue never
+commits it on anyone's behalf — the restarted writer can walk it and decide
+what to commit. Recovery is a deterministic scan, not a repair — and any
+process can re-read the whole history from any index.
 
 This works because of one rule: **write first, claim last.** The payload is
 fully written before the header that publishes it is committed with a
@@ -32,9 +34,12 @@ single atomic CAS. The claim is the commit.
 - **Batch queues with atomic multi-message commit** — append N messages,
   commit once; consumers never observe a partial batch. A transaction
   boundary, designed for command → event-batch architectures
-- **Crash-safe by construction** — a killed producer loses only its
-  uncommitted tail. Its lane stays occupied until an operator releases it
-  with `mmapq-ids --unset` (dead processes only —
+- **Crash-safe by construction** — a killed producer never publishes a
+  partial message; what it had not committed stays invisible until its
+  restarted writer decides. Its lane stays occupied until an operator
+  releases it with the `mmapq-ids` tool (`make mmapq-ids`, then
+  `tools/mmapq-ids/build/release/mmapq-ids <dir> <queue> --unset <id>`;
+  it is not installed on your PATH; dead processes only —
   [the procedure](doc/guide/05-crash-and-restart.md))
 - **No infrastructure** — two processes and a directory (an optional
   in-process mapper thread hides mmap latency)

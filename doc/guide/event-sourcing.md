@@ -90,10 +90,12 @@ index N" trivially correct with no further coordination.
 
 **Crash recovery is rollback, for free.** If the processor dies mid-command
 — after appending three of five events — those three events were never
-committed. On restart, appender recovery discards the uncommitted tail;
-the processor rebuilds its in-memory state from *committed* events only,
-and the half-processed command simply never happened. Re-submit it or
-re-read it from the command queue. There is no undo log, no compensation
+committed, so no reader ever sees them. They are not deleted: they stay in
+the lane, and the restarted processor's uncommitted walk shows them. The
+processor rebuilds its in-memory state from *committed* events only and
+does not commit what the walk shows, so for every reader the half-processed
+command simply never happened. Re-submit it or re-read it from the command
+queue. There is no undo log, no compensation
 logic, no repair step: the failure state is unrepresentable in the
 committed log. (For contrast: elara ships a *repair plugin* that appends a
 rollback event when the last command's processing didn't finish — a fix-up
@@ -111,7 +113,10 @@ truth.
 The Rust and Python bindings encode the same semantics in their APIs:
 `BatchWriter::commit(self)` consumes the writer (a batch cannot be touched
 after commit), and dropping it — or leaving a Python `with` block via an
-exception — discards the batch. An exception mid-command *is* a rollback.
+exception — discards the batch. An exception mid-command *is* a rollback:
+the batch is never committed, though, if it holds any messages, it comes
+back in a later restart walk like any uncommitted batch, and the processor
+skips it.
 
 ## Determinism: replicate outputs, not inputs
 
@@ -144,8 +149,11 @@ event queue's appender?** Appender IDs are exclusive (a shared atomic pool
 enforces single ownership), so leadership of the system is ownership of
 one appender. A promoted follower finishes applying the committed stream,
 acquires the appender, and continues processing commands from where the
-event stream proves the old leader stopped — the recovery scan positions
-the new appender exactly after the last committed batch. Under a
+event stream proves the old leader stopped. The join puts the new
+appender after the last batch the old leader wrote, committed or not, and
+commits nothing; the old leader's uncommitted batches stay unpublished
+unless the new leader commits them — and it should not: they are the old
+leader's half-processed commands. Under a
 supervisor, use a fixed appender ID for the processor so restart-after-crash
 re-acquires deterministically; the `mmapq-ids` tool covers manual
 reclamation of an orphaned ID (releasing an ID whose owner is alive will

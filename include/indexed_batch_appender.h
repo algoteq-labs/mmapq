@@ -248,7 +248,8 @@ int64_t mmapq_indexed_batch_appender_commit_batch(MmapqIndexedBatchAppender *a, 
  * a:      the appender
  * offset: receives the completed batch's offset when 1 is returned
  * Returns: 1 once per join-completion event (read-and-clear), 0 otherwise.
- *         The batch was completed by the queue, not the app: it may lack
+ *         The batch was completed to staged by the queue, not by the app,
+ *         and is not committed: a rejoin never commits. It may lack
  *         messages the app intended. As for every batch after a crash, its
  *         count and message lengths are complete but message data may be
  *         partly written; validate before committing.

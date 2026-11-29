@@ -207,6 +207,49 @@ A poller that has never been positioned starts at `start_index` on its
 first poll, so only a positioned cursor can fall behind — but after loading
 a snapshot, position explicitly (rule 3).
 
+The three rules written out in Python, with the snapshot store left to the
+application (`save_snapshot`, `load_snapshot` and `apply` are yours; the
+consumer's state is a running total here):
+
+```python
+from mmapq import NextMove, PollResult
+
+
+def position_and_load(poller, load_snapshot):
+    # Rule 3: position, then load.
+    while True:
+        s = poller.start_index()
+        if poller.move_to_index(s):
+            return load_snapshot(s)   # snapshot N == s; the empty state at 0
+        # another archive moved start_index past s: read it again
+
+
+def consume(poller, load_snapshot, apply, running):
+    state = position_and_load(poller, load_snapshot)
+
+    def handler(index, appender_id, data):
+        nonlocal state
+        state = apply(state, data)
+        return NextMove.ADVANCE
+
+    while running():
+        r = poller.poll(handler)
+        if r == PollResult.ARCHIVED:          # fell behind: rebase
+            state = position_and_load(poller, load_snapshot)
+        elif r == PollResult.END_OF_STREAM:   # nothing new yet
+            pass                              # wait or back off here
+    return state
+
+
+def snapshot_and_archive(poller, state, save_snapshot, archiver):
+    # Rules 1 and 2, in the one process that archives. Between polls,
+    # current_index() is the N of what this poller has applied.
+    n = poller.current_index()
+    save_snapshot(n, state)                   # durable before archiving
+    archiver.archive_up_to_index(n)
+    archiver.reclaim_files(archiver.archivable_files())
+```
+
 ## Interactions with the rest of this guide
 
 - A SIGKILLed writer's lane holds its appender ID until the operator

@@ -25,8 +25,10 @@ Semantics:
 
 ## The restart walk
 
-After a crash, the rejoining lane owner recovers what it appended but never
-committed with the uncommitted iterator:
+After a crash, the uncommitted iterator shows the rejoining lane owner what
+it appended but never committed. The queue only provides the walk: the
+rejoin commits nothing, and what to commit, skip or append again is the
+application's decision.
 
 ```c
 int rc;
@@ -38,9 +40,13 @@ assert(rc == 0);
 
 const void *data; int32_t len; int64_t off;
 while ((rc = mmapq_uncommitted_iterator_next(it, &data, &len, &off)) == 1) {
-    /* decide: commit it, or skip it — validate it first (below) */
-    int64_t idx = mmapq_indexed_appender_commit(a, off);
-    assert(idx >= 0);
+    /* Application code: validate the record (chapter 5), then decide —
+     * commit it, skip it, or note its offset. This example commits every
+     * record that passes, in walk order; valid_record() is yours. */
+    if (valid_record(data, len)) {
+        int64_t idx = mmapq_indexed_appender_commit(a, off);
+        assert(idx >= 0);
+    }
 }
 /* Three-way: 1 message / 0 exhausted / negative MMAPQ_E*. A negative is
  * truthy in C — compare explicitly, never
@@ -51,7 +57,9 @@ assert(rc == 0);
 The iterator snapshots at the factory call; the appending context must not
 be active while iterating. Commit found offsets in any subset, any order —
 skipping is fine. Archiving may remove messages the walk has not yielded,
-even after an undo.
+even after an undo. Walk order is payload order, not your sequence order:
+a writer whose commit order matters uses the example at the end of this
+chapter.
 
 In the bindings: Rust `IndexedAppender::append_uncommitted`, `commit` and
 `uncommitted_iter`; Python `append_uncommitted()`, `commit()` and
@@ -62,7 +70,8 @@ yields staged-but-uncommitted batches (offset + message iterator);
 `mmapq_indexed_batch_appender_commit_batch()` publishes a found offset;
 discarded batches reappear in recovery after a restart — recovery code
 decides. `mmapq_indexed_batch_appender_join_completed_open_batch()`
-reports a crash-interrupted open batch the rejoin completed to staged.
+reports a crash-interrupted open batch the rejoin completed to staged —
+staged, not committed: a rejoin never commits.
 
 ## The committed prefix under archiving
 
@@ -100,4 +109,73 @@ complete length and partly written data, which the library cannot tell
 from a complete record. A record that is not committed is never removed,
 so it reappears in every later walk. Validate each record before you
 commit it — a sequence number or checksum carried in the payload; the
-contract and the recipe are in [chapter 5](05-crash-and-restart.md).
+contract is in [chapter 5](05-crash-and-restart.md).
+
+## Example: restarting a strictly ordered writer
+
+This is application code, one way to use the walk — the queue requires none
+of it. The writer commits strictly in sequence order, carries its sequence
+number in every payload and owns a fixed lane (`my_id`). `seq_of()` and
+`valid_record()` read the application's own payload format; `r` is a reader
+on the same queue.
+
+```c
+/* 1. The committed prefix: commits were in order, so this lane's newest
+ *    live message carries the highest committed sequence number. (If
+ *    archiving has passed all of them, take it from the writer's log —
+ *    see the committed prefix above.) */
+int64_t next_seq = 0;
+MmapqReadingContext ctx;
+for (int64_t i = mmapq_indexed_reader_last_index(r);
+     i >= mmapq_indexed_reader_start_index(r); i--) {
+    mmapq_indexed_reader_read(r, i, &ctx);
+    if (ctx.status != MMAPQ_ENTRY_AVAILABLE) break;   /* archived meanwhile */
+    if (ctx.appender_id == my_id) {
+        next_seq = seq_of(ctx.data, ctx.length) + 1;
+        break;
+    }
+}
+
+/* 2. Keep the leftovers above the prefix that pass the check. Ones at or
+ *    below it, or that fail it, are skipped: they stay in the lane and come
+ *    back in later walks, where this same check skips them again. */
+struct { int64_t seq, off; } kept[MAX_LEFTOVERS];
+int n = 0;
+MmapqUncommittedPayloadIterator *it = NULL;
+int rc = mmapq_indexed_appender_uncommitted_iterator_checked(
+    a, MMAPQ_PAYLOAD_ITERATOR_NOT_SET, MMAPQ_PAYLOAD_ITERATOR_NOT_SET, &it);
+assert(rc == 0);
+const void *data; int32_t len; int64_t off;
+while ((rc = mmapq_uncommitted_iterator_next(it, &data, &len, &off)) == 1) {
+    if (valid_record(data, len) && seq_of(data, len) >= next_seq && n < MAX_LEFTOVERS) {
+        kept[n].seq = seq_of(data, len);
+        kept[n].off = off;
+        n++;
+    }
+}
+assert(rc == 0);
+
+/* 3. Commit in sequence order while there is no gap. A record past a gap
+ *    waits for the missing number (re-request or re-append it), as in
+ *    normal running. */
+sort_by_seq(kept, n);
+for (int k = 0; k < n && kept[k].seq == next_seq; k++, next_seq++) {
+    int64_t idx = mmapq_indexed_appender_commit(a, kept[k].off);
+    assert(idx >= 0);
+}
+/* 4. Carry on appending from next_seq. */
+```
+
+**Consumers deduplicate.** When the prefix came from a log that can be
+short, the writer re-appends from the logged C + 1 and readers may see a
+sequence number twice (at-least-once, above). A reader keeps, per writer,
+the highest sequence number it has applied and skips a message whose number
+is not above it.
+
+**Batch lanes** follow the same shape. The queue does not know your group
+ids, so the resume point is the application's to find: read the last
+committed batch (`mmapq_indexed_batch_reader_last_index()` and a read of
+that batch) and take the group id its messages carry — or make the group id
+the batch index. Then call `join_completed_open_batch()`, walk
+`uncommitted_batches_checked()`, validate, commit the groups that follow on
+in order, and re-emit the rest whole ([chapter 5](05-crash-and-restart.md#batch-lanes)).

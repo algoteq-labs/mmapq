@@ -53,6 +53,7 @@ MmapqPollResult r = mmapq_indexed_batch_poller_poll(p, my_handler, NULL);
 mmapq_indexed_batch_appender_close(a);
 mmapq_indexed_batch_poller_close(p);
 mmapq_indexed_batch_queue_close(q);
+mmapq_runtime_destroy(rt);
 ```
 
 ## Notes
