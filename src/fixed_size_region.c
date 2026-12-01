@@ -138,17 +138,29 @@ int mmapqi_fixed_size_region_create(
      * st.st_size > 0 and the initialiser is skipped.
      */
     if (initialiser != NULL) {
-        if (flock(fd, LOCK_EX) == 0) {
-            struct stat st;
-            if (fstat(fd, &st) == 0 && st.st_size == 0) {
-                if (initialiser(fd, (size_t)size, initialiser_ctx) != 0) {
-                    int err = errno;
-                    close(fd);
-                    return mmapqi_fs_errno_rc(err);
-                }
-            }
-            flock(fd, LOCK_UN);
+        /* CAND-27: a failed lock or stat is an error, never a reason to skip
+         * the initialiser — mapping an uninitialised (zero-length) file
+         * crashes the first access with SIGBUS. An interrupted flock is
+         * retried; any other failure is reported by its errno, as the
+         * read-only open does (ENOLCK: MMAPQ_ETIMEDOUT, retry; otherwise
+         * MMAPQ_EIO). */
+        while (flock(fd, LOCK_EX) != 0) {
+            if (errno != EINTR) { int err = errno; close(fd); return mmapqi_fs_errno_rc(err); }
         }
+        struct stat st;
+        if (fstat(fd, &st) != 0) {
+            int err = errno;
+            close(fd);   /* releases the lock */
+            return mmapqi_fs_errno_rc(err);
+        }
+        if (st.st_size == 0) {
+            if (initialiser(fd, (size_t)size, initialiser_ctx) != 0) {
+                int err = errno;
+                close(fd);
+                return mmapqi_fs_errno_rc(err);
+            }
+        }
+        flock(fd, LOCK_UN);
     }
 
     /* 
