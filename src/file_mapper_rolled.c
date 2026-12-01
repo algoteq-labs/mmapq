@@ -174,6 +174,10 @@ static uintptr_t rolled_map(FileMapper *self, int64_t position, int32_t length)
     int64_t position_in_file  = position % impl->max_file_size;
 
     FileCacheEntry *entry = cache_get_or_open(impl, file_index);
+    /* ALLOC-FAIL-01: NULL only when the per-file mapper could not be
+     * allocated; report it as an I/O failure (the regions map it to
+     * WRAP_IO_ERROR), never a dereference. */
+    if (entry == NULL) return FILE_MAPPER_IO_ERROR;
 
     uintptr_t result = file_mapper_map(entry->mapper, position_in_file, length);
     if (file_mapper_is_address(result)) {

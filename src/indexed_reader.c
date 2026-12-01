@@ -58,7 +58,8 @@ static int reader_init(MmapqIndexedReader *r)
     int rc = mmapqi_queue_meta_open_ro(r->directory, r->queue_name, QUEUE_TYPE_NORMAL, &r->queue_meta);
     if (rc != 0) {
         /* Latch terminal errors only — ENOENT, ENOTREADY, ETIMEDOUT are transient */
-        if (rc != MMAPQ_ENOENT && rc != MMAPQ_ENOTREADY && rc != MMAPQ_ETIMEDOUT)
+        if (rc != MMAPQ_ENOENT && rc != MMAPQ_ENOTREADY && rc != MMAPQ_ETIMEDOUT &&
+            rc != MMAPQ_ENOMEM)   /* ALLOC-FAIL-01: allocation is not terminal */
             r->meta_init_failed = 1;
         r->init_result = rc;
         return 0;

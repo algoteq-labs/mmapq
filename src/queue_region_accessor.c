@@ -336,18 +336,52 @@ int mmapqi_queue_region_accessor_create_walk(
     return 0;
 }
 
+/* ── Failed payload accessors (ALLOC-FAIL-01) ────────────────────────────── */
+
+static WrapResult failed_wrap_nomem(RegionAccessor *self, int64_t position, Buffer *buffer)
+{
+    (void)self; (void)position;
+    buffer->data = NULL; buffer->capacity = 0;
+    return WRAP_IO_ERROR;
+}
+
+static WrapResult failed_wrap_timedout(RegionAccessor *self, int64_t position, Buffer *buffer)
+{
+    (void)self; (void)position;
+    buffer->data = NULL; buffer->capacity = 0;
+    return WRAP_MAP_TIMED_OUT;
+}
+
+static void failed_close(RegionAccessor *self) { (void)self; }
+
+/* Never written after initialisation: shared by every thread and queue. The
+ * empty fast-path window (0, 0) makes the inline wrap always take the call. */
+static RegionAccessor failed_nomem = {
+    .wrap = failed_wrap_nomem, .wrap_no_premap = failed_wrap_nomem,
+    .close = failed_close,
+};
+static RegionAccessor failed_timedout = {
+    .wrap = failed_wrap_timedout, .wrap_no_premap = failed_wrap_timedout,
+    .close = failed_close,
+};
+
+int mmapqi_region_accessor_failed_rc(const RegionAccessor *acc)
+{
+    if (acc == &failed_nomem)    return MMAPQ_ENOMEM;
+    if (acc == &failed_timedout) return MMAPQ_ETIMEDOUT;
+    return 0;
+}
+
 /* ── mmapqi_queue_region_accessor_payload ───────────────────────────────────────── */
 
-RegionAccessor *mmapqi_queue_region_accessor_payload(QueueRegionAccessor *acc,
-                                               uint8_t appender_id)
+/* Lazy creation — first time this appender_id is encountered. Out of line
+ * and cold (ALLOC-FAIL-01): the cached-hit path in
+ * mmapqi_queue_region_accessor_payload runs on every poll and read, and the
+ * creation's 4 KiB path buffer and failure handling made the compiler set
+ * up a large frame for it too. */
+static __attribute__((noinline, cold))
+RegionAccessor *payload_create(QueueRegionAccessor *acc, uint8_t appender_id)
 {
-    if (acc == NULL) return NULL;
-
-    if (acc->payload[appender_id].occupied) {
-        return acc->payload[appender_id].accessor;
-    }
-
-    /* Lazy creation — first time this appender_id is encountered */
     char pay_path[4096];
     payload_file_path(acc->directory, acc->queue_name, appender_id,
                       pay_path, sizeof(pay_path));
@@ -379,21 +413,38 @@ RegionAccessor *mmapqi_queue_region_accessor_payload(QueueRegionAccessor *acc,
             mode,
             acc->ring_size + 2,
             check_file_size, 0,
-            &pay_mapper) != 0) return NULL;
+            &pay_mapper) != 0) return &failed_nomem;   /* allocation only */
 
     double premap_ratio = acc->read_only
         ? QUEUE_RO_PREMAP_RATIO
         : QUEUE_RW_PREMAP_RATIO;
 
-    /* on failure make_ring_accessor has destroyed pay_mapper — do not touch */
-    if (make_ring_accessor(
+    /* on failure make_ring_accessor has destroyed pay_mapper — do not touch.
+     * ETIMEDOUT is the async ring's failed runtime registration (a closed
+     * runtime included); every other failure is an allocation. */
+    int mrc = make_ring_accessor(
             pay_mapper, acc->region_size, acc->ring_size,
             acc->regions_to_map_ahead, premap_ratio,
             acc->timeout_ns, acc->runtime,
-            &acc->payload[appender_id].accessor) != 0) return NULL;
+            &acc->payload[appender_id].accessor);
+    if (mrc != 0) {
+        acc->payload[appender_id].accessor = NULL;
+        return mrc == MMAPQ_ETIMEDOUT ? &failed_timedout : &failed_nomem;
+    }
     acc->payload[appender_id].occupied = 1;
 
     return acc->payload[appender_id].accessor;
+}
+
+RegionAccessor *mmapqi_queue_region_accessor_payload(QueueRegionAccessor *acc,
+                                               uint8_t appender_id)
+{
+    if (acc == NULL) return &failed_nomem;
+
+    if (acc->payload[appender_id].occupied) {
+        return acc->payload[appender_id].accessor;
+    }
+    return payload_create(acc, appender_id);
 }
 
 /* ── mmapqi_queue_region_accessor_close ─────────────────────────────────────────── */

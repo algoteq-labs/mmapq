@@ -88,9 +88,10 @@ int mmapq_indexed_archiver_create(
  * The meta is opened read-only on first use and cached on the archiver.
  * While it is not determinable yet the open's code is returned unchanged
  * and the call is retryable on the same archiver: MMAPQ_ENOENT (no meta
- * file), MMAPQ_ENOTREADY (meta exists but is not fully written) or
- * MMAPQ_ETIMEDOUT (mapping timed out). Any other negative code is a
- * sticky failure, reported unchanged on this and every later call. A
+ * file), MMAPQ_ENOTREADY (meta exists but is not fully written),
+ * MMAPQ_ETIMEDOUT (mapping timed out) or MMAPQ_ENOMEM (allocation
+ * failed). Any other negative code is a sticky failure, reported
+ * unchanged on this and every later call. A
  * genuine answer is a zero return with archivable_out set to 1 or 0.
  *
  * a:              the archiver
@@ -98,8 +99,8 @@ int mmapq_indexed_archiver_create(
  *                 non-zero return
  * Returns: 0 on success; MMAPQ_EINVAL if a or archivable_out is NULL;
  *          otherwise the meta-open or region-accessor MMAPQ_* code
- *          (MMAPQ_ENOENT/MMAPQ_ENOTREADY/MMAPQ_ETIMEDOUT retryable on this
- *          archiver, any other code terminal)
+ *          (MMAPQ_ENOENT/MMAPQ_ENOTREADY/MMAPQ_ETIMEDOUT/MMAPQ_ENOMEM
+ *          retryable on this archiver, any other code terminal)
  */
 int mmapq_indexed_archiver_archivable_checked(MmapqIndexedArchiver *a,
                                               int *archivable_out);
@@ -137,8 +138,14 @@ int mmapq_indexed_archiver_archivable_checked(MmapqIndexedArchiver *a,
  *
  * a:     the archiver
  * index: first unarchived index (all prior indices will be archived)
- * Returns: 0 on success, MMAPQ_EINVAL if archiver is NULL, index is outside
- *         [0, 2^56 - 1], queue not created, or queue not archivable.
+ * Returns: 0 on success; MMAPQ_EINVAL if archiver is NULL, index is
+ *          outside [0, 2^56 - 1], or the queue is not archivable.
+ *          While the queue cannot be opened, the open's code, as from
+ *          archivable_checked(): MMAPQ_ENOENT (not created yet: no queue
+ *          directory or no meta file), MMAPQ_ENOTREADY, MMAPQ_ETIMEDOUT or
+ *          MMAPQ_ENOMEM (retryable on this archiver), or a terminal code.
+ *          Any other negative MMAPQ_* code is a failure to read, validate
+ *          or update the range (see the steps above).
  */
 int mmapq_indexed_archiver_archive_up_to_index(MmapqIndexedArchiver *a, int64_t index);
 

@@ -308,6 +308,47 @@ void test_batch_archive_up_to_index_rejects_non_archivable(void)
     mmapq_indexed_batch_archiver_close(arch);
 }
 
+/* ALLOC-FAIL-01 (R-A), batch twin: MMAPQ_ENOENT before the queue exists,
+ * then success on the same archiver. Base: EINVAL. */
+void test_batch_archive_up_to_index_queue_not_created_is_enoent(void)
+{
+    MmapqIndexedBatchArchiver *arch = NULL;
+    TEST_ASSERT_EQUAL_INT(0, mmapq_indexed_batch_archiver_create(DIR, QUEUE, RING_SZ, rt, &arch));
+    TEST_ASSERT_EQUAL_INT(MMAPQ_ENOENT, mmapq_indexed_batch_archiver_archive_up_to_index(arch, 1));
+    char dir_path[512];
+    snprintf(dir_path, sizeof(dir_path), "%s/%s", DIR, QUEUE);
+    mkdir(dir_path, 0775);
+    TEST_ASSERT_EQUAL_INT(MMAPQ_ENOENT, mmapq_indexed_batch_archiver_archive_up_to_index(arch, 1));
+
+    MmapqIndexedBatchAppender *a = create_archivable_batch_appender();
+    TEST_ASSERT_NOT_NULL(a);
+    for (int64_t i = 0; i < 3; i++)
+        TEST_ASSERT_EQUAL_INT64(i, mmapq_indexed_batch_appender_append_and_commit(a, "m", 1));
+    mmapq_indexed_batch_appender_close(a);
+    TEST_ASSERT_EQUAL_INT(0, mmapq_indexed_batch_archiver_archive_up_to_index(arch, 1));
+    TEST_ASSERT_EQUAL_INT64(1, mmapq_indexed_batch_archiver_start_index(arch));
+    mmapq_indexed_batch_archiver_close(arch);
+}
+
+/* ALLOC-FAIL-01 (R-A): a batch archiver on a single-message queue gets the
+ * open's MMAPQ_ESCHEMA (terminal), not MMAPQ_EINVAL. Base: EINVAL. */
+void test_batch_archive_up_to_index_wrong_queue_type_is_eschema(void)
+{
+    char dir_path[512];
+    snprintf(dir_path, sizeof(dir_path), "%s/%s", DIR, QUEUE);
+    mkdir(dir_path, 0775);
+    QueueMeta *m = NULL;
+    TEST_ASSERT_EQUAL_INT(0, mmapqi_queue_meta_open_rw(DIR, QUEUE, 0,
+        REGION_SZ, MAX_FILE, /* archivable= */ 1, QUEUE_TYPE_NORMAL, &m));
+    mmapqi_queue_meta_close(m);
+
+    MmapqIndexedBatchArchiver *arch = NULL;
+    TEST_ASSERT_EQUAL_INT(0, mmapq_indexed_batch_archiver_create(DIR, QUEUE, RING_SZ, rt, &arch));
+    TEST_ASSERT_EQUAL_INT(MMAPQ_ESCHEMA, mmapq_indexed_batch_archiver_archive_up_to_index(arch, 1));
+    TEST_ASSERT_EQUAL_INT(MMAPQ_ESCHEMA, mmapq_indexed_batch_archiver_archive_up_to_index(arch, 1));
+    mmapq_indexed_batch_archiver_close(arch);
+}
+
 void test_batch_archive_forward_empty_queue(void)
 {
     MmapqIndexedBatchAppender *a = create_archivable_batch_appender();
@@ -1669,6 +1710,8 @@ int main(void)
     RUN_TEST(test_batch_archiver_noop_when_index_equals_start);
     RUN_TEST(test_batch_archive_up_to_index_rejects_non_archivable);
     RUN_TEST(test_batch_archive_forward_empty_queue);
+    RUN_TEST(test_batch_archive_up_to_index_queue_not_created_is_enoent);
+    RUN_TEST(test_batch_archive_up_to_index_wrong_queue_type_is_eschema);
     RUN_TEST(test_batch_archiver_forward_rejects_partial_scan);
     RUN_TEST(test_batch_archiver_undo_rejects_partial_scan);
 

@@ -169,7 +169,8 @@ static int scan_committed_ranges(MmapqUncommittedPayloadIterator *it,
                  * Header order is commit order, so spans arrive out of order
                  * under resequenced commits; the sort+merge runs once at the
                  * end of init. */
-                mmapqi_ranges_append(&it->ranges, current_start, current_end);
+                int grc = mmapqi_ranges_append(&it->ranges, current_start, current_end);
+                if (grc != 0) return grc;
 
                 if (mmapqi_payload_iterator_init(it->inner, header_offset, PAYLOAD_ITERATOR_NOT_SET) != 0) {
                     if (classify_payload_failure(it, header_offset, header_offset + 1)
@@ -202,7 +203,8 @@ static int scan_committed_ranges(MmapqUncommittedPayloadIterator *it,
 
     /* Flush final range */
     if (current_start != PAYLOAD_ITERATOR_NOT_SET) {
-        mmapqi_ranges_append(&it->ranges, current_start, current_end);
+        int grc = mmapqi_ranges_append(&it->ranges, current_start, current_end);
+        if (grc != 0) return grc;
     }
 
     return 0;

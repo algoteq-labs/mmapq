@@ -467,6 +467,21 @@ static int initialise_append_position(MmapqIndexedBatchAppender *a, int64_t star
 
 /* ── Factory ─────────────────────────────────────────────────────────────── */
 
+/* ALLOC-FAIL-01: a failed allocation before the appender owns the pool
+ * still releases the acquired id and closes the pool (it used to keep
+ * the id: the next create with that id was MMAPQ_EIDCONFLICT). */
+static int create_fail_early(MmapqIndexedBatchAppender *a, AppenderIdPool *pool, uint8_t id)
+{
+    mmapqi_appender_id_pool_release(pool, id);
+    mmapqi_appender_id_pool_close(pool);
+    if (a != NULL) {
+        free(a->directory);
+        free(a->queue_name);
+        free(a);
+    }
+    return MMAPQ_ENOMEM;
+}
+
 static int batch_appender_create_internal(
     const char *directory,
     const char *queue_name,
@@ -485,12 +500,12 @@ static int batch_appender_create_internal(
     *out = NULL;
 
     MmapqIndexedBatchAppender *a = calloc(1, sizeof(MmapqIndexedBatchAppender));
-    if (a == NULL) return MMAPQ_ENOMEM;
+    if (a == NULL) return create_fail_early(a, pool, appender_id);
 
     a->directory    = strdup(directory);
-    if (a->directory == NULL) { free(a); return MMAPQ_ENOMEM; }
+    if (a->directory == NULL) return create_fail_early(a, pool, appender_id);
     a->queue_name   = strdup(queue_name);
-    if (a->queue_name == NULL) { free(a->directory); free(a); return MMAPQ_ENOMEM; }
+    if (a->queue_name == NULL) return create_fail_early(a, pool, appender_id);
     a->id_pool      = pool;
     a->appender_id  = appender_id;
 
@@ -601,7 +616,11 @@ static int batch_appender_create_internal(
     a->walk_batch_iterator.queue_name  = a->queue_name;
     a->walk_batch_iterator.payload_acc = a->walk_payload;
     a->walk_batch_iterator.walk_mode   = 1;
-    if (a->walk_payload == NULL) {
+    /* ALLOC-FAIL-01: both payload accessors are kept for the appender's
+     * life, so a failed one fails the create (the RW one was unchecked) */
+    int prc = mmapqi_region_accessor_failed_rc(a->payload_acc);
+    if (prc == 0) prc = mmapqi_region_accessor_failed_rc(a->walk_payload);
+    if (prc != 0) {
         mmapqi_offset_set_destroy(&a->outstanding);
         mmapqi_queue_region_accessor_close(a->walk_acc);
         mmapqi_queue_region_accessor_close(a->ro_acc);
@@ -613,8 +632,8 @@ static int batch_appender_create_internal(
         free(a->directory);
         free(a->queue_name);
         free(a);
-        return MMAPQ_ETIMEDOUT;   /* the lazy payload creation's only
-                                   * failure channel */
+        return prc;   /* ALLOC-FAIL-01: the creation's cause — MMAPQ_ENOMEM
+                       * (allocation) or MMAPQ_ETIMEDOUT (runtime registration) */
     }
 
     /* CAND-58 §4.4: an overtaken join walk recomputes JoinBase — a fresh

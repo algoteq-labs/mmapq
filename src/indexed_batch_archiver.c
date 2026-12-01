@@ -39,7 +39,7 @@ struct MmapqIndexedBatchArchiver {
     int meta_init_failed;
     /* Exact rc from the last failed ro_init (0 once ready). Retained so a
        sticky failure is reported on every later call, and so the transient
-       codes (ENOENT/ENOTREADY/ETIMEDOUT) reach archivable_checked unchanged. */
+       codes (ENOENT/ENOTREADY/ETIMEDOUT/ENOMEM) reach archivable_checked unchanged. */
     int meta_init_rc;
 };
 
@@ -52,7 +52,8 @@ static QueueMeta *ro_init(MmapqIndexedBatchArchiver *a)
     int rc = mmapqi_queue_meta_open_ro(a->directory, a->queue_name, QUEUE_TYPE_BATCH, &a->ro_meta);
     if (rc != 0) {
         a->meta_init_rc = rc;
-        if (rc != MMAPQ_ENOENT && rc != MMAPQ_ENOTREADY && rc != MMAPQ_ETIMEDOUT)
+        if (rc != MMAPQ_ENOENT && rc != MMAPQ_ENOTREADY && rc != MMAPQ_ETIMEDOUT &&
+            rc != MMAPQ_ENOMEM)   /* ALLOC-FAIL-01: allocation is not terminal */
             a->meta_init_failed = 1;
         return NULL;
     }
@@ -98,26 +99,46 @@ static QueueMeta *rw_meta_open(MmapqIndexedBatchArchiver *a)
     return a->rw_meta;
 }
 
-static AppenderMeta *get_appender_meta(MmapqIndexedBatchArchiver *a, uint8_t id)
+/* NULL with *rc set when the lane's meta is unavailable: MMAPQ_ECORRUPT
+ * when the file is missing (a lane with a committed header always has one),
+ * otherwise the open's own code — MMAPQ_ENOMEM, MMAPQ_EIO, ... — which
+ * ALLOC-FAIL-01 stops reporting as ECORRUPT. A failure is not cached. */
+static AppenderMeta *get_appender_meta_rc(MmapqIndexedBatchArchiver *a, uint8_t id, int *rc)
 {
     if (!a->appender_metas[id]) {
         char path[4096];
         snprintf(path, sizeof(path), "%s/%s/appender_meta_%u",
                  a->directory, a->queue_name, (unsigned)id);
-        if (!mmapqi_queue_file_exists(path)) return NULL;
-        if (mmapqi_appender_meta_open_rw(
-                a->directory, a->queue_name, id, &a->appender_metas[id]) != 0) return NULL;
+        if (!mmapqi_queue_file_exists(path)) { *rc = MMAPQ_ECORRUPT; return NULL; }
+        int orc = mmapqi_appender_meta_open_rw(
+                a->directory, a->queue_name, id, &a->appender_metas[id]);
+        if (orc != 0) { a->appender_metas[id] = NULL; *rc = orc; return NULL; }
     }
     return a->appender_metas[id];
 }
 
-static MmapqBatchPayloadIterator *get_iterator(MmapqIndexedBatchArchiver *a, uint8_t id)
+/* The callers that only test for presence (the rollback after a successful
+ * validation, the start-offset query, the listing's skip-a-lane rule). */
+static AppenderMeta *get_appender_meta(MmapqIndexedBatchArchiver *a, uint8_t id)
+{
+    int rc;
+    return get_appender_meta_rc(a, id, &rc);
+}
+
+/* NULL with *rc set when the iterator cannot be built (ALLOC-FAIL-01): the
+ * FAILED payload accessor's code (MMAPQ_EIO for an allocation, as a failed
+ * read-side wrap reports it; MMAPQ_ETIMEDOUT) or MMAPQ_ENOMEM. A failed
+ * accessor is not cached, so the next call retries. */
+static MmapqBatchPayloadIterator *get_iterator(MmapqIndexedBatchArchiver *a, uint8_t id, int *rc)
 {
     if (!a->iterators[id]) {
+        RegionAccessor *pa = mmapqi_queue_region_accessor_payload(a->ro_acc, id);
+        int frc = mmapqi_region_accessor_failed_rc(pa);
+        if (frc != 0) { *rc = frc == MMAPQ_ENOMEM ? MMAPQ_EIO : frc; return NULL; }
         MmapqBatchPayloadIterator *it = calloc(1, sizeof(MmapqBatchPayloadIterator));
-        if (it == NULL) return NULL;
+        if (it == NULL) { *rc = MMAPQ_ENOMEM; return NULL; }
         it->queue_name  = a->queue_name;
-        it->payload_acc = mmapqi_queue_region_accessor_payload(a->ro_acc, id);
+        it->payload_acc = pa;
         a->iterators[id] = it;
     }
     return a->iterators[id];
@@ -216,15 +237,21 @@ static int archive_forward(MmapqIndexedBatchArchiver *a,
 
     /* Read and validate every header in [current, index) (I4) */
     for (int64_t i = current; i < index; i++) {
-        uint64_t hdr = mmapqi_header_read(a->header_acc, &a->header_buf,
-                                          i, a->queue_name);
+        /* ARCHIVER-HDR-EIO-01: the checked read — a header that cannot be
+         * mapped (timeout, I/O error, failed allocation) is that failure,
+         * not EINVAL; only an unwritten header is EINVAL. */
+        uint64_t hdr;
+        int hrc = mmapqi_header_read_checked(a->header_acc, &a->header_buf,
+                                             i, &hdr);
+        if (hrc != 0) return hrc;
         if (hdr == HEADER_NULL)
             return MMAPQ_EINVAL;
         uint8_t aid = header_appender_id(hdr);
         int64_t pos = header_payload_position(hdr);
 
-        MmapqBatchPayloadIterator *it = get_iterator(a, aid);
-        if (it == NULL) return MMAPQ_ENOMEM;
+        int irc = 0;
+        MmapqBatchPayloadIterator *it = get_iterator(a, aid, &irc);
+        if (it == NULL) return irc;
         int32_t msg_count = mmapq_batch_iterator_read_message_count(it, pos);
         if (msg_count < 0) return msg_count;
         if (msg_count == 0)
@@ -239,8 +266,9 @@ static int archive_forward(MmapqIndexedBatchArchiver *a,
     /* Exhaust the max-position batch per appender for the candidate end */
     for (int aid = 0; aid < MAX_APPENDERS; aid++) {
         if (max_pos[aid] == OFFSET_NOT_SET) continue;
-        MmapqBatchPayloadIterator *it = get_iterator(a, (uint8_t)aid);
-        if (it == NULL) return MMAPQ_ENOMEM;
+        int irc = 0;
+        MmapqBatchPayloadIterator *it = get_iterator(a, (uint8_t)aid, &irc);
+        if (it == NULL) return irc;
         mmapq_batch_iterator_init(it, max_pos[aid], counts[aid], 0);
         mmapq_batch_iterator_exhaust(it);
         /* Exhaustion also signals failure; a partial scan is not an
@@ -253,8 +281,9 @@ static int archive_forward(MmapqIndexedBatchArchiver *a,
      * pre-call boundary for the live-pass failure rollback. */
     for (int aid = 0; aid < MAX_APPENDERS; aid++) {
         if (ends[aid] == OFFSET_NOT_SET) continue;
-        AppenderMeta *m = get_appender_meta(a, (uint8_t)aid);
-        if (m == NULL) return MMAPQ_ECORRUPT;
+        int mrc = 0;
+        AppenderMeta *m = get_appender_meta_rc(a, (uint8_t)aid, &mrc);
+        if (m == NULL) return mrc;
         old[aid] = appender_meta_start_offset(m);
     }
 
@@ -276,8 +305,9 @@ static int archive_forward(MmapqIndexedBatchArchiver *a,
      * pair). */
     for (int aid = 0; aid < MAX_APPENDERS; aid++) {
         if (ends[aid] == OFFSET_NOT_SET) continue;
-        AppenderMeta *m = get_appender_meta(a, (uint8_t)aid);
-        if (m == NULL) return MMAPQ_ECORRUPT;
+        int mrc = 0;
+        AppenderMeta *m = get_appender_meta_rc(a, (uint8_t)aid, &mrc);
+        if (m == NULL) return mrc;
         /* CAND-49 §3.9 (D-G): the archive line takes the same candidate as
          * a max with its current value — never lowered, and nothing else
          * ever writes it. Single writer under archive.lock EX (I6).
@@ -314,10 +344,11 @@ static int archive_forward(MmapqIndexedBatchArchiver *a,
         if (hdr == HEADER_NULL) break;   /* end of stream */
         uint8_t aid = header_appender_id(hdr);
         int64_t pos = header_payload_position(hdr);
-        AppenderMeta *m = get_appender_meta(a, (uint8_t)aid);
+        int mrc = 0;
+        AppenderMeta *m = get_appender_meta_rc(a, (uint8_t)aid, &mrc);
         if (m == NULL) {                 /* live entry's meta must exist */
             rollback_start_offsets(a, old);
-            return MMAPQ_ECORRUPT;
+            return mrc;
         }
         appender_meta_start_offset_min(m, pos);
     }
@@ -327,7 +358,10 @@ static int archive_forward(MmapqIndexedBatchArchiver *a,
 static int archive_up_to_index_locked(MmapqIndexedBatchArchiver *a, int64_t index)
 {
     QueueMeta *rom = ro_init(a);
-    if (rom == NULL || !queue_meta_archivable(rom)) return MMAPQ_EINVAL;
+    /* ALLOC-FAIL-01: a setup failure reports its own code (as
+     * archivable_checked does); EINVAL only for a non-archivable queue. */
+    if (rom == NULL) return a->meta_init_rc;
+    if (!queue_meta_archivable(rom)) return MMAPQ_EINVAL;
 
     int64_t current       = queue_meta_start_index(rom);
     if (index == current) return 0;
@@ -360,8 +394,10 @@ static int archive_up_to_index_locked(MmapqIndexedBatchArchiver *a, int64_t inde
         }
 
         for (int64_t i = index; i < current; i++) {
-            uint64_t hdr = mmapqi_header_read(a->header_acc, &a->header_buf,
-                                       i, a->queue_name);
+            uint64_t hdr;   /* ARCHIVER-HDR-EIO-01: checked, as above */
+            int hrc = mmapqi_header_read_checked(a->header_acc, &a->header_buf,
+                                                 i, &hdr);
+            if (hrc != 0) return hrc;
             if (hdr == HEADER_NULL)
                 return MMAPQ_EINVAL;
 
@@ -384,8 +420,9 @@ static int archive_up_to_index_locked(MmapqIndexedBatchArchiver *a, int64_t inde
                 first_positions[aid] = pos;
 
             /* Track all payload files spanned by this batch's messages */
-            MmapqBatchPayloadIterator *it = get_iterator(a, aid);
-            if (it == NULL) return MMAPQ_ENOMEM;
+            int irc = 0;
+            MmapqBatchPayloadIterator *it = get_iterator(a, aid, &irc);
+            if (it == NULL) return irc;
             int32_t msg_count = mmapq_batch_iterator_read_message_count(it, pos);
             if (msg_count < 0) return msg_count;
             if (msg_count == 0)
@@ -433,15 +470,17 @@ static int archive_up_to_index_locked(MmapqIndexedBatchArchiver *a, int64_t inde
         /* Validate all appender metas are accessible before mutating */
         for (int aid = 0; aid < MAX_APPENDERS; aid++) {
             if (first_positions[aid] == OFFSET_NOT_SET) continue;
-            if (get_appender_meta(a, (uint8_t)aid) == NULL)
-                return MMAPQ_ECORRUPT;
+            int mrc = 0;
+            if (get_appender_meta_rc(a, (uint8_t)aid, &mrc) == NULL)
+                return mrc;
         }
 
         /* All files present — lower appender boundaries; undo never raises */
         for (int aid = 0; aid < MAX_APPENDERS; aid++) {
             if (first_positions[aid] == OFFSET_NOT_SET) continue;
-            AppenderMeta *m = get_appender_meta(a, (uint8_t)aid);
-            if (m == NULL) return MMAPQ_ECORRUPT;
+            int mrc = 0;
+            AppenderMeta *m = get_appender_meta_rc(a, (uint8_t)aid, &mrc);
+            if (m == NULL) return mrc;
             appender_meta_start_offset_min(m, first_positions[aid]);
         }
     }
@@ -464,6 +503,9 @@ int mmapq_indexed_batch_archiver_archive_up_to_index(MmapqIndexedBatchArchiver *
     int lock_fd;
     int lrc = mmapqi_archive_lock_acquire(a->directory, a->queue_name,
                                           1, &lock_fd);
+    /* The lock helper's EINVAL means no queue directory: the queue is
+     * not created yet, as ENOENT from ro_init below (ALLOC-FAIL-01). */
+    if (lrc == MMAPQ_EINVAL) return MMAPQ_ENOENT;
     if (lrc != 0) return lrc;
 
     int rc = archive_up_to_index_locked(a, index);

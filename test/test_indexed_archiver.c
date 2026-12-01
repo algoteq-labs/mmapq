@@ -218,6 +218,30 @@ void test_archive_up_to_index_rejects_non_archivable(void)
     mmapq_indexed_archiver_close(arch);
 }
 
+/* ALLOC-FAIL-01 (R-A): a queue the archiver cannot open yet is reported
+ * with the open's own code, as archivable_checked does — MMAPQ_ENOENT
+ * before the queue exists (no queue directory, or a directory without a
+ * meta file), not MMAPQ_EINVAL — and the same archiver archives once the
+ * queue exists. Base: EINVAL for both. */
+void test_archive_up_to_index_queue_not_created_is_enoent(void)
+{
+    MmapqIndexedArchiver *arch = NULL;
+    TEST_ASSERT_EQUAL_INT(0, mmapq_indexed_archiver_create(DIR, QUEUE, RING_SZ, rt, &arch));
+    TEST_ASSERT_EQUAL_INT(MMAPQ_ENOENT, mmapq_indexed_archiver_archive_up_to_index(arch, 1));
+    ensure_queue_dir();
+    TEST_ASSERT_EQUAL_INT(MMAPQ_ENOENT, mmapq_indexed_archiver_archive_up_to_index(arch, 1));
+    TEST_ASSERT_EQUAL_INT(MMAPQ_EINVAL, mmapq_indexed_archiver_archive_up_to_index(arch, -1));
+
+    MmapqIndexedAppender *a = create_archivable_appender();
+    TEST_ASSERT_NOT_NULL(a);
+    for (int64_t i = 0; i < 3; i++)
+        TEST_ASSERT_EQUAL_INT64(i, mmapq_indexed_appender_append(a, "m", 1));
+    mmapq_indexed_appender_close(a);
+    TEST_ASSERT_EQUAL_INT(0, mmapq_indexed_archiver_archive_up_to_index(arch, 1));
+    TEST_ASSERT_EQUAL_INT64(1, mmapq_indexed_archiver_start_index(arch));
+    mmapq_indexed_archiver_close(arch);
+}
+
 /* ── Tests ───────────────────────────────────────────────────────────────── */
 
 void test_archiver_start_index_initially_zero(void)
@@ -3179,6 +3203,7 @@ int main(void)
     RUN_TEST(test_default_not_archivable);
     RUN_TEST(test_archive_up_to_index_rejects_non_archivable);
     RUN_TEST(test_archive_forward_empty_queue);
+    RUN_TEST(test_archive_up_to_index_queue_not_created_is_enoent);
     RUN_TEST(test_archiver_rejects_oversized_payload_without_archiving_file);
     RUN_TEST(test_archiver_corruption_preserves_all_appender_offsets);
     RUN_TEST(test_archiver_rejects_payload_one_byte_past_region);

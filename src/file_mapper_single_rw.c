@@ -317,7 +317,7 @@ int mmapqi_file_mapper_single_rw_create(
     impl->length_cache    = 0;
 
     FileMapper *fm = calloc(1, sizeof(FileMapper));
-    if (fm == NULL) { free(impl); return MMAPQ_ENOMEM; }
+    if (fm == NULL) { free(impl->file_path); free(impl); return MMAPQ_ENOMEM; }   /* ALLOC-FAIL-01: path leaked */
 
     fm->map   = rw_map;
     fm->unmap = rw_unmap;

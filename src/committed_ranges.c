@@ -1,5 +1,6 @@
 #include "internal/committed_ranges.h"
 #include "internal/mmap_assert.h"
+#include "mmap_platform.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -9,32 +10,35 @@
 
 #define RANGE_INITIAL_CAPACITY 64
 
-/* Growth keeps realloc doubling, moved VERBATIM from the pre-extraction
- * ranges_ensure_capacity. CAND-39 is deliberately NOT fixed here: on realloc
- * failure the old buffer leaks and r->v is NULL while count/cap still
- * describe it — the next append writes through NULL. Frozen scope;
- * see fix_plan CAND-39. */
-static void ranges_ensure_capacity(CommittedRanges *r)
+/* Growth is realloc doubling. ALLOC-FAIL-01 (fixes CAND-39, frozen out of
+ * the CAND-49 extraction, which moved the old body verbatim): a failed
+ * realloc keeps the old buffer and its count/cap, and the append reports
+ * MMAPQ_ENOMEM instead of writing through NULL. */
+static int ranges_ensure_capacity(CommittedRanges *r)
 {
-    if (r->count < r->cap) return;
+    if (r->count < r->cap) return 0;
 
     int new_cap = r->cap == 0
         ? RANGE_INITIAL_CAPACITY
         : r->cap * 2;
 
-    r->v = realloc(r->v, (size_t)new_cap * sizeof(CommittedRange));
-    if (r->v == NULL) return;
+    CommittedRange *v = realloc(r->v, (size_t)new_cap * sizeof(CommittedRange));
+    if (v == NULL) return MMAPQ_ENOMEM;
+    r->v   = v;
     r->cap = new_cap;
+    return 0;
 }
 
-void mmapqi_ranges_append(CommittedRanges *r, int64_t start, int64_t end)
+int mmapqi_ranges_append(CommittedRanges *r, int64_t start, int64_t end)
 {
     MMAP_ASSERT(start < end, "mmapqi_ranges_append: start must be < end");
 
-    ranges_ensure_capacity(r);
+    int rc = ranges_ensure_capacity(r);
+    if (rc != 0) return rc;
     r->v[r->count].start = start;
     r->v[r->count].end   = end;
     r->count++;
+    return 0;
 }
 
 void mmapqi_ranges_clear(CommittedRanges *r)

@@ -32,6 +32,7 @@ TESTS=(
     test_indexed_batch_queue
     test_indexed_batch_archiver
     test_alloc_faults
+    test_alloc_fail_paths
     test_crash_composition
     test_cand54_pins
     test_c58_walk_pins
@@ -212,6 +213,9 @@ run_test() {
     local extra_ldflags=""
     if [ "$test" = test_alloc_faults ]; then
         extra_ldflags="-Wl,--wrap=calloc"
+    fi
+    if [ "$test" = test_alloc_fail_paths ]; then
+        extra_ldflags="-Wl,--wrap=calloc -Wl,--wrap=realloc"
     fi
     # -DUNITY_USE_FLUSH_STDOUT: Unity flushes after every test, so a binary
     # killed by the timeout below still shows the last test that finished

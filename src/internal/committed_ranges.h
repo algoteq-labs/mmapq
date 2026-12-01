@@ -40,10 +40,10 @@ void mmapqi_ranges_clear(CommittedRanges *r);
 
 /**
  * mmapqi_ranges_append — append a raw span; NO merging (scan-time order).
- * start must be < end. Growth is realloc doubling (CAND-39 pattern, moved
- * verbatim — see committed_ranges.c).
+ * start must be < end. Growth is realloc doubling. Returns 0, or
+ * MMAPQ_ENOMEM when the array cannot grow (the ranges are unchanged).
  */
-void mmapqi_ranges_append(CommittedRanges *r, int64_t start, int64_t end);
+int mmapqi_ranges_append(CommittedRanges *r, int64_t start, int64_t end);
 
 /**
  * mmapqi_ranges_sort_merge — qsort by start, then one merge pass fusing

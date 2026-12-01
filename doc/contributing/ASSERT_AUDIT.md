@@ -71,8 +71,9 @@ rationale — the setter is called by both archivers).
 
 ### file_mapper_rolled.c — 12 (all I)
 
-Lines 93, 165-166, 170, 190-192, 200, 206, 236, 265, 267.
-(E12: every site moved down one by the `internal/test_reach.h` include, sites unchanged.
+Lines 93, 165-166, 170, 194-196, 204, 210, 240, 269, 271.
+(ALLOC-FAIL-01: the last nine moved by the NULL cache-entry check in
+`rolled_map`, sites unchanged. E12: every site moved down one by the `internal/test_reach.h` include, sites unchanged.
 CAND-41: moved by the `platform_internal.h` include and the shorter
 success test in `rolled_map`, sites unchanged.)
 Internal: null checks on self/entry, invariant checks on
@@ -138,7 +139,7 @@ Lines 83. Internal dispatch fatal check (WRAP_UNWRAPPED in mmapqi_header_read). 
 
 | Line | Disposition | Verified |
 |---|---|---|
-| 253 unknown handler directive | I | Internal: MMAP_ASSERT(0) guards unreachable default in switch. (CAND-17: line moved, site unchanged. DOC-01: moved by the X6 comment rewrite above it, site unchanged. POLL-ARCH-01: moved by the failure-path re-check blocks above it, site unchanged. PERMANENT-NOT-TRANSIENT: moved by the payload-miss classification above it, site unchanged.) |
+| 254 unknown handler directive | I | Internal: MMAP_ASSERT(0) guards unreachable default in switch. (ALLOC-FAIL-01: moved by the meta-init latch line, site unchanged. CAND-17: line moved, site unchanged. DOC-01: moved by the X6 comment rewrite above it, site unchanged. POLL-ARCH-01: moved by the failure-path re-check blocks above it, site unchanged. PERMANENT-NOT-TRANSIENT: moved by the payload-miss classification above it, site unchanged.) |
 
 ### indexed_reader.c — 1 (0 V)
 
@@ -200,7 +201,8 @@ room for giving up.)
 
 ### uncommitted_payload_iterator.c — 3 (all I)
 
-Lines 528, 693, 709. Internal dispatch null checks. (READ-PERM-EOS-01: the
+Lines 530, 695, 711. Internal dispatch null checks. (ALLOC-FAIL-01: moved by
+the range-append return checks, sites unchanged. READ-PERM-EOS-01: the
 last two moved by the WRAP_IO_ERROR → MMAPQ_EIO line, sites unchanged. CAND-58: moved by the classification/restart logic, sites unchanged. CAND-51e: the
 gap-end padding-skip check shifted the last two from 434/450. A5/CAND-22:
 init and rewind NULL checks became MMAPQ_EINVAL returns. D8: scan floor,
@@ -214,13 +216,13 @@ edits above the sites shifted the numbers; sites unchanged.)
 
 | Line | Disposition | Verified |
 |---|---|---|
-| 346 next: it NULL check | I | Internal dispatch null check. (CAND-49 §3.6 unit. CAND-50: line moved by the zero-line wording fix, site unchanged; CAND-58: moved by the classification/restart logic, site unchanged.) |
+| 347 next: it NULL check | I | Internal dispatch null check. (ALLOC-FAIL-01: moved by the range-append return check, site unchanged. CAND-49 §3.6 unit. CAND-50: line moved by the zero-line wording fix, site unchanged; CAND-58: moved by the classification/restart logic, site unchanged.) |
 
 ### committed_ranges.c — 1 (1 I)
 
 | Line | Disposition | Verified |
 |---|---|---|
-| 32 start < end | I | Internal: raw-span append precondition; callers build spans from walked messages. (Moved from uncommitted_payload_iterator.c by CAND-49 §3.1.) |
+| 34 start < end | I | Internal: raw-span append precondition; callers build spans from walked messages. (Moved from uncommitted_payload_iterator.c by CAND-49 §3.1. ALLOC-FAIL-01: moved by the `mmap_platform.h` include and the realloc two-step, site unchanged.) |
 
 ## Pending V-class conversions
 

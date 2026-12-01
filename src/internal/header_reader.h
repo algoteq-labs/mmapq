@@ -223,8 +223,10 @@ int64_t mmapqi_header_search_last_index(
  *                  unwritten entry, otherwise the committed header
  *
  * Returns 0 on a successful read or an absent/not-yet-grown header file,
- * MMAPQ_ETIMEDOUT on mapping timeout, or MMAPQ_ECORRUPT on an unexpected
- * mapping result or insufficient capacity for a header.
+ * MMAPQ_ETIMEDOUT on mapping timeout, MMAPQ_EIO when the file could not be
+ * opened, stat'ed or mapped (WRAP_IO_ERROR: a permanent errno, or a failed
+ * allocation — READ-PERM-EOS-01, ALLOC-FAIL-01), or MMAPQ_ECORRUPT on an
+ * unexpected mapping result or insufficient capacity for a header.
  *
  * CONTRACT UNCHANGED (POLL-ARCH-01 §2.8): a missing header file reads as
  * 0 + HEADER_NULL — the end-of-stream case for the archivers (rollback /

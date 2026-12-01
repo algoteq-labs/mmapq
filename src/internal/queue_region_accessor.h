@@ -197,9 +197,28 @@ static inline RegionAccessor *queue_region_accessor_header(QueueRegionAccessor *
  * For RO accessors: creates the payload accessor on first call for this appender_id.
  * For RW accessor: the appender's own payload accessor was created at construction.
  *
- * Returns the RegionAccessor for appender_id's payload file.
+ * Returns the RegionAccessor for appender_id's payload file. Never NULL: when
+ * the lazy creation fails it returns a shared, static FAILED accessor
+ * (ALLOC-FAIL-01) whose wrap always fails — WRAP_IO_ERROR when an allocation
+ * failed, WRAP_MAP_TIMED_OUT when the async ring's runtime registration failed
+ * — so a read path reports the failure through its existing failed-wrap
+ * branch (MMAPQ_EIO / MMAPQ_ETIMEDOUT) instead of dereferencing NULL. Its
+ * fast-path window is empty (active_base == fast_path_end == 0, and payload
+ * positions are >= 0), so the inline region_accessor_wrap() compare always
+ * misses and the success path keeps its instructions. A failed accessor is
+ * never cached: the next call retries the creation. A caller that keeps the
+ * pointer beyond one call checks it with mmapqi_region_accessor_failed_rc():
+ * the appenders and the batch archiver before keeping it, the batch poller
+ * after the failed read (it then drops the iterator). Never close() it.
  */
 RegionAccessor *mmapqi_queue_region_accessor_payload(QueueRegionAccessor *acc, uint8_t appender_id);
+
+/**
+ * mmapqi_region_accessor_failed_rc — 0 for a real accessor; for a FAILED
+ * accessor from mmapqi_queue_region_accessor_payload() the cause:
+ * MMAPQ_ENOMEM (allocation) or MMAPQ_ETIMEDOUT (runtime registration).
+ */
+int mmapqi_region_accessor_failed_rc(const RegionAccessor *acc);
 
 /* ── Lifecycle ───────────────────────────────────────────────────────────── */
 

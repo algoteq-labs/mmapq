@@ -41,7 +41,8 @@ static int poller_init(MmapqIndexedBatchPoller *p)
     if (p->meta_init_failed) return 0;
     int rc = mmapqi_queue_meta_open_ro(p->directory, p->queue_name, QUEUE_TYPE_BATCH, &p->queue_meta);
     if (rc != 0) {
-        if (rc != MMAPQ_ENOENT && rc != MMAPQ_ENOTREADY && rc != MMAPQ_ETIMEDOUT)
+        if (rc != MMAPQ_ENOENT && rc != MMAPQ_ENOTREADY && rc != MMAPQ_ETIMEDOUT &&
+            rc != MMAPQ_ENOMEM)   /* ALLOC-FAIL-01: allocation is not terminal */
             p->meta_init_failed = 1;
         p->init_result = rc;
         return 0;
@@ -57,6 +58,25 @@ static int poller_init(MmapqIndexedBatchPoller *p)
     p->header_acc = queue_region_accessor_header(p->ro_acc);
     p->current_batch_index = queue_meta_start_index(p->queue_meta);
     return 1;
+}
+
+/* ALLOC-FAIL-01: an iterator whose payload accessor is the FAILED accessor
+ * (its lazy creation failed: an allocation, or the runtime registration)
+ * is dropped after its first failed read, so the next poll creates the
+ * accessor again; the read itself already failed through the FAILED
+ * accessor's wrap (MMAPQ_EIO / MMAPQ_ETIMEDOUT). Out of line and cold:
+ * get_iterator and the success path keep their instructions (gate 8). */
+static __attribute__((noinline, cold))
+void drop_failed_iterator(MmapqIndexedBatchPoller *p, MmapqBatchPayloadIterator *it)
+{
+    if (mmapqi_region_accessor_failed_rc(it->payload_acc) == 0) return;
+    for (int id = 0; id < MAX_APPENDERS; id++) {
+        if (p->iterators[id] == it) {
+            p->iterators[id] = NULL;
+            free(it);
+            return;
+        }
+    }
 }
 
 static MmapqBatchPayloadIterator *get_iterator(MmapqIndexedBatchPoller *p, uint8_t appender_id)
@@ -161,6 +181,7 @@ BatchPollResult mmapq_indexed_batch_poller_poll(MmapqIndexedBatchPoller *p, Mmap
     if (it == NULL) { p->last_error = MMAPQ_ENOMEM; return MMAPQ_POLL_ERROR; }
     int32_t msg_count = mmapq_batch_iterator_read_message_count(it, pos);
     if (msg_count <= 0) {
+        drop_failed_iterator(p, it);
         /* POLL-ARCH-01: the re-check runs BEFORE the CORRUPT/ERROR
          * decision — outside walk mode a file miss under a committed
          * header maps to MMAPQ_ECORRUPT (mmapqi_committed_wrap_rc), so the

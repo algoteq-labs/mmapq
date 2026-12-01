@@ -77,10 +77,10 @@ int mmapq_indexed_batch_archiver_create(
  * indexed_archiver.h for the full contract. The meta is opened read-only
  * on first use and cached. While it is not determinable yet the open's
  * code is returned unchanged and the call is retryable on the same
- * archiver: MMAPQ_ENOENT, MMAPQ_ENOTREADY or MMAPQ_ETIMEDOUT. Any other
- * negative code is a sticky failure, reported unchanged on this and every
- * later call. A genuine answer is a zero return with archivable_out set to
- * 1 or 0.
+ * archiver: MMAPQ_ENOENT, MMAPQ_ENOTREADY, MMAPQ_ETIMEDOUT or MMAPQ_ENOMEM.
+ * Any other negative code is a sticky failure, reported unchanged on this
+ * and every later call. A genuine answer is a zero return with
+ * archivable_out set to 1 or 0.
  *
  * a:              the batch archiver
  * archivable_out: receives 1 if archivable, 0 if not; cleared to 0 on any
@@ -123,7 +123,11 @@ int mmapq_indexed_batch_archiver_archivable_checked(MmapqIndexedBatchArchiver *a
  * a:     the archiver
  * index: first unarchived batch index (all prior indices archived);
  *        must be in [0, 2^56 - 1]
- * Returns: 0 on success, MMAPQ_EINVAL on invalid argument or non-archivable.
+ * Returns: 0 on success; MMAPQ_EINVAL if archiver is NULL, index is
+ *          outside [0, 2^56 - 1], or the queue is not archivable; while
+ *          the queue cannot be opened, the open's code (as
+ *          mmapq_indexed_archiver_archive_up_to_index); any other negative
+ *          MMAPQ_* code is a failure to read, validate or update the range.
  */
 int mmapq_indexed_batch_archiver_archive_up_to_index(MmapqIndexedBatchArchiver *a, int64_t index);
 

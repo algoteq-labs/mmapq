@@ -258,8 +258,17 @@ void test_lazy_payload_ring_fail_no_leak(void)
     arm(4);
     RegionAccessor *p = mmapqi_queue_region_accessor_payload(acc, 0);
     disarm();
+    /* ALLOC-FAIL-01: the failed accessor, never NULL; a wrap fails with
+     * WRAP_IO_ERROR and touches nothing; the next call retries and succeeds
+     * (the failure was not cached) */
+    TEST_ASSERT_NOT_NULL(p);
+    TEST_ASSERT_EQUAL_INT(MMAPQ_ENOMEM, mmapqi_region_accessor_failed_rc(p));
+    Buffer b = { (uint8_t *)1, 7 };
+    TEST_ASSERT_EQUAL_INT(WRAP_IO_ERROR, region_accessor_wrap(p, 0, &b));
+    TEST_ASSERT_NULL(b.data);
+    RegionAccessor *again = mmapqi_queue_region_accessor_payload(acc, 0);
+    TEST_ASSERT_EQUAL_INT(0, mmapqi_region_accessor_failed_rc(again));
     mmapqi_queue_region_accessor_close(acc);
-    TEST_ASSERT_NULL(p);
 }
 
 void test_lazy_payload_accessor_fail_clean_control(void)
@@ -270,8 +279,17 @@ void test_lazy_payload_accessor_fail_clean_control(void)
     arm(15);
     RegionAccessor *p = mmapqi_queue_region_accessor_payload(acc, 0);
     disarm();
+    /* ALLOC-FAIL-01: the failed accessor, never NULL; a wrap fails with
+     * WRAP_IO_ERROR and touches nothing; the next call retries and succeeds
+     * (the failure was not cached) */
+    TEST_ASSERT_NOT_NULL(p);
+    TEST_ASSERT_EQUAL_INT(MMAPQ_ENOMEM, mmapqi_region_accessor_failed_rc(p));
+    Buffer b = { (uint8_t *)1, 7 };
+    TEST_ASSERT_EQUAL_INT(WRAP_IO_ERROR, region_accessor_wrap(p, 0, &b));
+    TEST_ASSERT_NULL(b.data);
+    RegionAccessor *again = mmapqi_queue_region_accessor_payload(acc, 0);
+    TEST_ASSERT_EQUAL_INT(0, mmapqi_region_accessor_failed_rc(again));
     mmapqi_queue_region_accessor_close(acc);
-    TEST_ASSERT_NULL(p);
 }
 
 /* ── D1b: region_ring create paths ───────────────────────────────────────── */

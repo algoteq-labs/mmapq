@@ -107,8 +107,9 @@ static int scan_committed_batch_ranges(MmapqUncommittedBatchIterator *it,
             return MMAPQ_ECORRUPT;
         }
         if (it->msgs.last_error != 0) return it->msgs.last_error;
-        mmapqi_ranges_append(&it->ranges, pos,
+        int grc = mmapqi_ranges_append(&it->ranges, pos,
                              batch_iterator_next_payload_position(&it->msgs));
+        if (grc != 0) return grc;
     }
     return 0;
 }
