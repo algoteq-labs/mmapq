@@ -232,6 +232,7 @@ coverage is the [feature matrix](doc/reference/feature-matrix.md).
   [protocol model](doc/model/README.md) (TLA+)
 - [Release notes](doc/RELEASE-NOTES-0.2.0.md) — the single source for
   0.1.0 → 0.2.0 changes
+- [Release notes 0.2.1](doc/RELEASE-NOTES-0.2.1.md) — 0.2.0 → 0.2.1 changes
 
 ## Building and tests
 

@@ -24,7 +24,7 @@ mapper thread. (Why: the Anti-Pattern Ledger in the
 
 ## Benchmarks
 
-*Measured 2026-11-11 (0.2.0, commit `800a0b4` — code-identical to the
+*Measured 2026-12-02 (0.2.1, commit `3e976c3` — code-identical to the
 release apart from the version string), Intel i7-11800H,
 isolcpus 5,7,9 + THP as below. Each figure is the median of 6 runs.*
 
@@ -33,13 +33,13 @@ async mapping, 20M iterations:
 
 | Percentile | C (this library) |
 |:-----------|------------------:|
-| min (p0)   |        **187 ns** |
-| p50        |        **287 ns** |
-| p90        |        **336 ns** |
-| p99        |        **394 ns** |
-| p99.9      |       **1677 ns** |
-| p99.99     |       **8430 ns** |
-| p99.999    |      **16457 ns** |
+| min (p0)   |        **184 ns** |
+| p50        |        **284 ns** |
+| p90        |        **332 ns** |
+| p99        |        **389 ns** |
+| p99.9      |       **1705 ns** |
+| p99.99     |       **8461 ns** |
+| p99.999    |      **15454 ns** |
 | round trips/sec (closed loop) | **3.2 M** |
 
 Batch queue — roundtrip to echo server in external process, async
@@ -48,13 +48,13 @@ mapping, 20M iterations:
 | Percentile |  C (this library) |
 |:-----------|------------------:|
 | min (p0)   |        **225 ns** |
-| p50        |        **283 ns** |
-| p90        |        **345 ns** |
-| p95        |        **369 ns** |
-| p99        |        **429 ns** |
-| p99.9      |       **1637 ns** |
-| p99.99     |       **6728 ns** |
-| p99.999    |      **16773 ns** |
+| p50        |        **281 ns** |
+| p90        |        **344 ns** |
+| p95        |        **367 ns** |
+| p99        |        **425 ns** |
+| p99.9      |       **1629 ns** |
+| p99.99     |       **6477 ns** |
+| p99.999    |      **14847 ns** |
 | round trips/sec (closed loop) | **3.1 M** |
 
 The round-trips row is iterations divided by the wall-clock time of the
