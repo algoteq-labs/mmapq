@@ -233,7 +233,7 @@ force pushes on `v*` in all three repos.
 
 Each wrapper's `Release` workflow (`.github/workflows/release.yml`) runs on
 a `v*` tag push or a manual dispatch. It runs the packaging gate first
-(`scripts/check_package.sh`, the sdist checks); on a tag it additionally
+(`scripts/check_package.sh`, the sdist and wheel checks); on a tag it additionally
 verifies that the package version, `MMAPQ_VERSION_STR` in
 `c/include/mmap_platform.h`, the `c/` gitlink and main-branch ancestry all
 agree with the tag before anything is published. A tag push waits for a
