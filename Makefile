@@ -28,6 +28,7 @@ LDFLAGS = -pthread -lm
 
 SRCS    = $(wildcard src/*.c)
 OBJS    = $(SRCS:.c=.o)
+DEPS    = $(OBJS:.o=.d)
 LIB     = libmmapq.a
 
 .PHONY: all demo bench echo_server batch_demo batch_bench batch_echo_server bench-suite batch-bench-suite interop test test-asan test-tsan test-multi mmapq-ids mmapq-ids-test install clean
@@ -37,8 +38,13 @@ all: $(LIB) demo bench echo_server batch_demo batch_bench batch_echo_server
 $(LIB): $(OBJS)
 	ar rcs $@ $^
 
+# -MMD -MP: each object also writes a .d file naming the headers it
+# includes, so a header-only change rebuilds every object that uses it
+# (a stale object once linked an old meta schema into the examples).
 %.o: %.c
-	$(CC) $(CFLAGS) -c $< -o $@
+	$(CC) $(CFLAGS) -MMD -MP -c $< -o $@
+
+-include $(DEPS)
 
 demo: $(LIB)
 	$(CC) $(CFLAGS) -Wno-missing-prototypes examples/demo.c -L. -lmmapq $(LDFLAGS) -o demo
@@ -113,5 +119,5 @@ install: $(LIB)
 	install -m 644 doc/reference/wire-format.md $(DESTDIR)$(DATADIR)/doc/mmapq/
 
 clean:
-	rm -f $(OBJS) $(LIB) demo latency_bench echo_server batch_demo batch_latency_bench batch_echo_server
+	rm -f $(OBJS) $(DEPS) $(LIB) demo latency_bench echo_server batch_demo batch_latency_bench batch_echo_server
 	rm -rf tools/mmapq-ids/build

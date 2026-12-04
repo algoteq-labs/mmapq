@@ -38,7 +38,8 @@ do
         errors=$((errors + 1))
         continue
     fi
-    if ! diff -rq "$a" "$b" -x '*.o' >/dev/null 2>&1; then
+    # Build artefacts are not mirrored: objects and make's dependency files.
+    if ! diff -rq "$a" "$b" -x '*.o' -x '*.d' >/dev/null 2>&1; then
         echo "ERROR: $a and $b differ" >&2
         errors=$((errors + 1))
     fi

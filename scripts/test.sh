@@ -198,17 +198,63 @@ classify_tests() {
     return 0
 }
 
+# ── Compile once per loop (TEST-SPEED-01) ─────────────────────────────────
+# Every suite used to recompile all of src/ (and Unity) for itself: 37
+# suites × 40 sources, in both loops. The library sources, Unity and the
+# transfer fault shims are now compiled once per loop, with exactly the
+# flags the per-suite compile used, and each suite compiles only its own
+# test file and links the shared objects. Link-time --wrap works the same
+# on objects (calloc/realloc/flock/fstat references stay undefined in each
+# object until the link). A source that does not compile fails the loop.
+OBJ_ROOT="$(mktemp -d /tmp/mmapq_testobj.XXXXXX)"
+trap 'rm -rf "$OBJ_ROOT"' EXIT
+OBJDIR=""
+
+build_objs() {   # build_objs LABEL CFLAGS — sets OBJDIR; 0 or 1
+    local label="$1" cflags="$2"
+    OBJDIR="$OBJ_ROOT/$label"
+    mkdir -p "$OBJDIR"
+    local src jobs=0 rc=0
+    local -a pids=()
+    for src in $SRCS $UNITY test/transfer_fault_normal.c test/transfer_fault_batch.c; do
+        gcc $cflags -DUNITY_USE_FLUSH_STDOUT -Wno-missing-prototypes -Wno-strict-prototypes \
+            -c "$src" -o "$OBJDIR/${src//\//_}.o" > "$OBJDIR/${src//\//_}.log" 2>&1 &
+        pids+=($!)
+        jobs=$((jobs+1))
+        if [ "$jobs" -ge "$(nproc)" ]; then
+            wait "${pids[0]}" || rc=1
+            pids=("${pids[@]:1}")
+            jobs=$((jobs-1))
+        fi
+    done
+    local p
+    for p in "${pids[@]}"; do wait "$p" || rc=1; done
+    if [ "$rc" -ne 0 ]; then
+        echo "FAIL ($label): library objects did not compile"
+        cat "$OBJDIR"/*.log
+    fi
+    return "$rc"
+}
+
+# lib_objs — the shared library objects (one per src/*.c), in $SRCS order
+lib_objs() {
+    local src out=""
+    for src in $SRCS; do out="$out $OBJDIR/${src//\//_}.o"; done
+    echo "$out"
+}
+
 run_test() {
     local test="$1"
     local label="$2"
     local cflags="$3"
     local bin="/tmp/mmapq_${test}_${label}"
 
-    local sources="$SRCS"
+    local sources
+    sources="$(lib_objs) $OBJDIR/test_unity.c.o"
     if [ "$test" = test_transfer_failures ]; then
-        sources="${sources//src\/queue_transfer.c/}"
-        sources="${sources//src\/batch_queue_transfer.c/}"
-        sources="$sources test/transfer_fault_normal.c test/transfer_fault_batch.c"
+        sources="${sources//$OBJDIR\/src_queue_transfer.c.o/}"
+        sources="${sources//$OBJDIR\/src_batch_queue_transfer.c.o/}"
+        sources="$sources $OBJDIR/test_transfer_fault_normal.c.o $OBJDIR/test_transfer_fault_batch.c.o"
     fi
     # Fault-injection tests route every calloc through __wrap_calloc.
     local extra_ldflags=""
@@ -225,7 +271,7 @@ run_test() {
     # killed by the timeout below still shows the last test that finished
     # (stdout into $(...) is a pipe, fully buffered; without the flush a
     # killed binary prints nothing). Test builds only; both loops.
-    if ! gcc $cflags -DUNITY_USE_FLUSH_STDOUT -Wno-missing-prototypes -Wno-strict-prototypes $sources "test/${test}.c" $UNITY -o "$bin" $LDFLAGS $extra_ldflags 2>&1; then
+    if ! gcc $cflags -DUNITY_USE_FLUSH_STDOUT -Wno-missing-prototypes -Wno-strict-prototypes $sources "test/${test}.c" -o "$bin" $LDFLAGS $extra_ldflags 2>&1; then
         echo "FAIL ($label): $test (compile error)"
         return 1
     fi
@@ -257,7 +303,7 @@ run_ids_integration() {
     local bin="/tmp/mmapq_test_ids_integration_${label}"
 
     if ! gcc $cflags -DUNITY_USE_FLUSH_STDOUT -I test -Wno-missing-prototypes -Wno-strict-prototypes \
-         $SRCS tools/mmapq-ids/tests/test_ids_integration.c $UNITY \
+         $(lib_objs) tools/mmapq-ids/tests/test_ids_integration.c "$OBJDIR/test_unity.c.o" \
          -o "$bin" $LDFLAGS 2>&1; then
         echo "FAIL ($label): test_ids_integration (compile error)"
         return 1
@@ -281,6 +327,7 @@ run_ids_integration() {
 }
 
 # ── Normal mode ────────────────────────────────────────────────────────────
+build_objs "$MODE" "$CFLAGS" || exit 1
 for TEST in "${TESTS[@]}"; do
     rc=0
     run_test "$TEST" "$MODE" "$CFLAGS" || rc=$?
@@ -316,6 +363,7 @@ echo '#include "mmapq.h"' | gcc $GATE_CFLAGS_RELEASE -x c - -c -o /dev/null 2>&1
     echo "PASS (release): mmapq.h umbrella" || \
     { echo "FAIL (release): mmapq.h umbrella header did not compile"; ((REL_FAIL++)); }
 
+build_objs release "$CFLAGS_RELEASE" || exit 1
 for TEST in "${TESTS[@]}"; do
     rc=0
     run_test "$TEST" "release" "$CFLAGS_RELEASE" || rc=$?
