@@ -148,7 +148,8 @@ void test_appender_on_uncreated_queue_is_enoent(void)
 
 /* A path component that is a regular file (ENOTDIR) is a bad path, not a
  * missing queue and not a timeout: EIO, for every participant. A reader or
- * poller reports it on every attempt (sticky init error). */
+ * poller reports it on every attempt while the cause stands (it retries the
+ * open each time — INIT-LATCH-EIO-01). */
 void test_path_through_a_file_is_eio(void)
 {
     char afile[160];
@@ -452,6 +453,125 @@ void test_stress_live_queue_never_error_or_corrupt_batch_async(void)
     st_runtime_done(rt);
 }
 
+/* ── INIT-LATCH-EIO-01: an EIO at the lazy meta open is not final ─────────
+ * The six read-side participants open the meta on first use and used to
+ * latch every failure but ENOENT/ENOTREADY/ETIMEDOUT/ENOMEM, so an EIO —
+ * whose documented remedy is "fix the cause, then retry" — disabled the
+ * object for good. Only ESCHEMA and ECORRUPT are final now. The meta file
+ * is swapped for a symlink loop (open fails ELOOP -> EIO), each participant
+ * is asked twice, the meta is put back, and the same object must succeed.
+ * Before the fix every third call still failed with EIO. */
+
+static char il_meta[200], il_saved[200];
+
+static void il_break(const char *queue)
+{
+    snprintf(il_meta, sizeof il_meta, "%s/%s/meta", base_dir, queue);
+    snprintf(il_saved, sizeof il_saved, "%s/%s/meta.saved", base_dir, queue);
+    TEST_ASSERT_EQUAL_INT(0, rename(il_meta, il_saved));
+    TEST_ASSERT_EQUAL_INT(0, symlink("meta", il_meta));      /* ELOOP */
+}
+
+static void il_restore(void)
+{
+    TEST_ASSERT_EQUAL_INT(0, unlink(il_meta));
+    TEST_ASSERT_EQUAL_INT(0, rename(il_saved, il_meta));
+}
+
+static MmapqNextMove il_batch_count(int64_t index, MmapqBatchReadingContext *c, void *ctx)
+{
+    (void)index; (void)c;
+    (*(int *)ctx)++;
+    return MMAPQ_NEXT_ADVANCE;
+}
+
+void test_meta_eio_is_not_latched_single(void)
+{
+    MmapqIndexedQueue *q = NULL;
+    TEST_ASSERT_EQUAL_INT(0, mmapq_indexed_queue_create(base_dir, "il", PE_REGION, 4, 0,
+        PE_FILE, 0, PE_TIMEOUT, 1, NULL, NULL, &q));
+    MmapqIndexedAppender *a = NULL;
+    TEST_ASSERT_EQUAL_INT(0, mmapq_indexed_queue_create_appender(q, &a));
+    TEST_ASSERT_EQUAL_INT64(0, mmapq_indexed_appender_append(a, "x", 1));
+
+    MmapqIndexedPoller *p = NULL;
+    MmapqIndexedReader *r = NULL;
+    MmapqIndexedArchiver *ar = NULL;
+    TEST_ASSERT_EQUAL_INT(0, mmapq_indexed_queue_create_poller(q, &p));
+    TEST_ASSERT_EQUAL_INT(0, mmapq_indexed_queue_create_reader(q, &r));
+    TEST_ASSERT_EQUAL_INT(0, mmapq_indexed_queue_create_archiver(q, &ar));
+
+    il_break("il");
+    int seen = 0, out = 7;
+    MmapqReadingContext ctx;
+    for (int k = 0; k < 2; k++) {
+        TEST_ASSERT_EQUAL_INT(MMAPQ_POLL_ERROR, mmapq_indexed_poller_poll(p, count_handler, &seen));
+        TEST_ASSERT_EQUAL_INT(MMAPQ_EIO, mmapq_indexed_poller_last_error(p));
+        mmapq_indexed_reader_read(r, 0, &ctx);
+        TEST_ASSERT_EQUAL_INT(MMAPQ_ENTRY_ERROR, ctx.status);
+        TEST_ASSERT_EQUAL_INT(MMAPQ_EIO, mmapq_indexed_reader_last_error(r));
+        TEST_ASSERT_EQUAL_INT(MMAPQ_EIO, mmapq_indexed_archiver_archivable_checked(ar, &out));
+        TEST_ASSERT_EQUAL_INT(0, out);
+    }
+    il_restore();
+
+    TEST_ASSERT_EQUAL_INT(MMAPQ_POLL_ADVANCED, mmapq_indexed_poller_poll(p, count_handler, &seen));
+    TEST_ASSERT_EQUAL_INT(1, seen);
+    mmapq_indexed_reader_read(r, 0, &ctx);
+    TEST_ASSERT_EQUAL_INT(MMAPQ_ENTRY_AVAILABLE, ctx.status);
+    TEST_ASSERT_EQUAL_INT(0, mmapq_indexed_archiver_archivable_checked(ar, &out));
+    TEST_ASSERT_EQUAL_INT(1, out);
+
+    mmapq_indexed_archiver_close(ar);
+    mmapq_indexed_reader_close(r);
+    mmapq_indexed_poller_close(p);
+    mmapq_indexed_appender_close(a);
+    mmapq_indexed_queue_close(q);
+}
+
+void test_meta_eio_is_not_latched_batch(void)
+{
+    MmapqIndexedBatchQueue *q = NULL;
+    TEST_ASSERT_EQUAL_INT(0, mmapq_indexed_batch_queue_create(base_dir, "ilb", PE_REGION, 4, 0,
+        PE_FILE, 0, PE_TIMEOUT, 1, NULL, NULL, &q));
+    MmapqIndexedBatchAppender *a = NULL;
+    TEST_ASSERT_EQUAL_INT(0, mmapq_indexed_batch_queue_create_appender(q, &a));
+    TEST_ASSERT_EQUAL_INT64(0, mmapq_indexed_batch_appender_append_and_commit(a, "x", 1));
+
+    MmapqIndexedBatchPoller *p = NULL;
+    MmapqIndexedBatchReader *r = NULL;
+    MmapqIndexedBatchArchiver *ar = NULL;
+    TEST_ASSERT_EQUAL_INT(0, mmapq_indexed_batch_queue_create_poller(q, &p));
+    TEST_ASSERT_EQUAL_INT(0, mmapq_indexed_batch_queue_create_reader(q, &r));
+    TEST_ASSERT_EQUAL_INT(0, mmapq_indexed_batch_queue_create_archiver(q, &ar));
+
+    il_break("ilb");
+    int seen = 0, out = 7;
+    for (int k = 0; k < 2; k++) {
+        TEST_ASSERT_EQUAL_INT(MMAPQ_POLL_ERROR, mmapq_indexed_batch_poller_poll(p, il_batch_count, &seen));
+        TEST_ASSERT_EQUAL_INT(MMAPQ_EIO, mmapq_indexed_batch_poller_last_error(p));
+        MmapqBatchReadingContext bc;
+        TEST_ASSERT_EQUAL_INT(MMAPQ_BATCH_ENTRY_ERROR, mmapq_indexed_batch_reader_read(r, 0, &bc)->status);
+        TEST_ASSERT_EQUAL_INT(MMAPQ_EIO, mmapq_indexed_batch_reader_last_error(r));
+        TEST_ASSERT_EQUAL_INT(MMAPQ_EIO, mmapq_indexed_batch_archiver_archivable_checked(ar, &out));
+        TEST_ASSERT_EQUAL_INT(0, out);
+    }
+    il_restore();
+
+    TEST_ASSERT_EQUAL_INT(MMAPQ_POLL_ADVANCED, mmapq_indexed_batch_poller_poll(p, il_batch_count, &seen));
+    TEST_ASSERT_EQUAL_INT(1, seen);
+    MmapqBatchReadingContext bc;
+    TEST_ASSERT_EQUAL_INT(MMAPQ_BATCH_ENTRY_AVAILABLE, mmapq_indexed_batch_reader_read(r, 0, &bc)->status);
+    TEST_ASSERT_EQUAL_INT(0, mmapq_indexed_batch_archiver_archivable_checked(ar, &out));
+    TEST_ASSERT_EQUAL_INT(1, out);
+
+    mmapq_indexed_batch_archiver_close(ar);
+    mmapq_indexed_batch_reader_close(r);
+    mmapq_indexed_batch_poller_close(p);
+    mmapq_indexed_batch_appender_close(a);
+    mmapq_indexed_batch_queue_close(q);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -461,6 +581,8 @@ int main(void)
     RUN_TEST(test_appender_on_uncreated_queue_is_enoent);
     RUN_TEST(test_path_through_a_file_is_eio);
     RUN_TEST(test_permission_denied_is_eio);
+    RUN_TEST(test_meta_eio_is_not_latched_single);
+    RUN_TEST(test_meta_eio_is_not_latched_batch);
     RUN_TEST(test_missing_payload_under_committed_header_is_corrupt);
     RUN_TEST(test_stress_live_queue_never_error_or_corrupt_single_sync);
     RUN_TEST(test_stress_live_queue_never_error_or_corrupt_batch_sync);

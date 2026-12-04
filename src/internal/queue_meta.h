@@ -205,14 +205,35 @@ int mmapqi_queue_meta_open_rw(
  *
  * Returns 0 on success, MMAPQ_ENOENT if file does not exist,
  * MMAPQ_ENOTREADY if it exists but is not yet fully written,
- * MMAPQ_ETIMEDOUT on I/O error, MMAPQ_ESCHEMA on type/schema mismatch,
- * MMAPQ_EINVAL for NULL args. Sets *out to NULL on failure.
+ * MMAPQ_ETIMEDOUT on a mapping timeout or a transient errno, MMAPQ_EIO on
+ * a permanent errno (permission denied, ...), MMAPQ_ENOMEM on an
+ * allocation failure, MMAPQ_ESCHEMA on type/schema mismatch,
+ * MMAPQ_ECORRUPT on an invalid meta, MMAPQ_EINVAL for NULL args. Sets
+ * *out to NULL on failure.
  */
 int mmapqi_queue_meta_open_ro(
     const char *directory,
     const char *queue_name,
     uint8_t     expected_type,
     QueueMeta **out);
+
+/**
+ * mmapqi_meta_init_latches — whether a failed read-only meta open is final.
+ *
+ * The readers, pollers and archivers open the meta lazily and keep the
+ * failure: only a meta that is the wrong schema or type (MMAPQ_ESCHEMA)
+ * or invalid (MMAPQ_ECORRUPT) is latched — the object can never succeed
+ * and is recreated. Every other code is retried on the next call, so a
+ * consumer started before the producer (ENOENT, ENOTREADY), a transient
+ * condition (ETIMEDOUT), an allocation failure (ENOMEM) and a permanent
+ * errno whose cause the operator fixes (EIO, e.g. a permission) recover
+ * on the same object (b01e212 "latch only terminal errors";
+ * INIT-LATCH-EIO-01).
+ */
+static inline int mmapqi_meta_init_latches(int rc)
+{
+    return rc == MMAPQ_ESCHEMA || rc == MMAPQ_ECORRUPT;
+}
 
 /**
  * mmapqi_queue_meta_close — unmap and free a QueueMeta.

@@ -39,7 +39,8 @@ struct MmapqIndexedArchiver {
     int meta_init_failed;
     /* Exact rc from the last failed ro_init (0 once ready). Retained so a
        sticky failure is reported on every later call, and so the transient
-       codes (ENOENT/ENOTREADY/ETIMEDOUT/ENOMEM) reach archivable_checked unchanged. */
+       codes (every code but ESCHEMA/ECORRUPT, mmapqi_meta_init_latches) reach
+       archivable_checked unchanged. */
     int meta_init_rc;
 };
 
@@ -53,8 +54,7 @@ static QueueMeta *ro_init(MmapqIndexedArchiver *a)
     int rc = mmapqi_queue_meta_open_ro(a->directory, a->queue_name, QUEUE_TYPE_NORMAL, &a->ro_meta);
     if (rc != 0) {
         a->meta_init_rc = rc;
-        if (rc != MMAPQ_ENOENT && rc != MMAPQ_ENOTREADY && rc != MMAPQ_ETIMEDOUT &&
-            rc != MMAPQ_ENOMEM)   /* ALLOC-FAIL-01: allocation is not terminal */
+        if (mmapqi_meta_init_latches(rc))   /* only ESCHEMA / ECORRUPT are final */
             a->meta_init_failed = 1;
         return NULL;
     }

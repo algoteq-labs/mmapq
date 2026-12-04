@@ -23,7 +23,11 @@ archiving process check the archiver's `archivable` at startup (C
 `mmapq_indexed_archiver_archivable_checked`, Rust and Python
 `archivable()`). Until the queue's first appender has written its files
 the check fails with a retryable `MMAPQ_ENOENT`, `MMAPQ_ENOTREADY` or
-`MMAPQ_ETIMEDOUT`: retry it on the same archiver.
+`MMAPQ_ETIMEDOUT`: retry it on the same archiver. `MMAPQ_ENOMEM` (back
+off first) and `MMAPQ_EIO` (the meta file cannot be opened, for example
+permission denied — fix the cause first) are retryable on the same
+archiver too. Only `MMAPQ_ESCHEMA` and `MMAPQ_ECORRUPT` are final: the
+archiver reports them on every later call.
 
 ## The three boundaries
 

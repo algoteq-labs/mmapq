@@ -139,7 +139,7 @@ Lines 83. Internal dispatch fatal check (WRAP_UNWRAPPED in mmapqi_header_read). 
 
 | Line | Disposition | Verified |
 |---|---|---|
-| 254 unknown handler directive | I | Internal: MMAP_ASSERT(0) guards unreachable default in switch. (ALLOC-FAIL-01: moved by the meta-init latch line, site unchanged. CAND-17: line moved, site unchanged. DOC-01: moved by the X6 comment rewrite above it, site unchanged. POLL-ARCH-01: moved by the failure-path re-check blocks above it, site unchanged. PERMANENT-NOT-TRANSIENT: moved by the payload-miss classification above it, site unchanged.) |
+| 253 unknown handler directive | I | Internal: MMAP_ASSERT(0) guards unreachable default in switch. (INIT-LATCH-EIO-01: moved by the meta-init latch line, site unchanged. ALLOC-FAIL-01: moved by the meta-init latch line, site unchanged. CAND-17: line moved, site unchanged. DOC-01: moved by the X6 comment rewrite above it, site unchanged. POLL-ARCH-01: moved by the failure-path re-check blocks above it, site unchanged. PERMANENT-NOT-TRANSIENT: moved by the payload-miss classification above it, site unchanged.) |
 
 ### indexed_reader.c — 1 (0 V)
 

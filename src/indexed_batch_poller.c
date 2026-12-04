@@ -41,8 +41,7 @@ static int poller_init(MmapqIndexedBatchPoller *p)
     if (p->meta_init_failed) return 0;
     int rc = mmapqi_queue_meta_open_ro(p->directory, p->queue_name, QUEUE_TYPE_BATCH, &p->queue_meta);
     if (rc != 0) {
-        if (rc != MMAPQ_ENOENT && rc != MMAPQ_ENOTREADY && rc != MMAPQ_ETIMEDOUT &&
-            rc != MMAPQ_ENOMEM)   /* ALLOC-FAIL-01: allocation is not terminal */
+        if (mmapqi_meta_init_latches(rc))   /* only ESCHEMA / ECORRUPT are final */
             p->meta_init_failed = 1;
         p->init_result = rc;
         return 0;

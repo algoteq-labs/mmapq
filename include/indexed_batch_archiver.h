@@ -77,9 +77,10 @@ int mmapq_indexed_batch_archiver_create(
  * indexed_archiver.h for the full contract. The meta is opened read-only
  * on first use and cached. While it is not determinable yet the open's
  * code is returned unchanged and the call is retryable on the same
- * archiver: MMAPQ_ENOENT, MMAPQ_ENOTREADY, MMAPQ_ETIMEDOUT or MMAPQ_ENOMEM.
- * Any other negative code is a sticky failure, reported unchanged on this
- * and every later call. A genuine answer is a zero return with
+ * archiver: MMAPQ_ENOENT, MMAPQ_ENOTREADY, MMAPQ_ETIMEDOUT, MMAPQ_ENOMEM
+ * or MMAPQ_EIO (retry after fixing the cause). Only MMAPQ_ESCHEMA and
+ * MMAPQ_ECORRUPT are sticky, reported unchanged on this and every later
+ * call. A genuine answer is a zero return with
  * archivable_out set to 1 or 0.
  *
  * a:              the batch archiver
