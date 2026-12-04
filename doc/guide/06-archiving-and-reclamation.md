@@ -53,8 +53,10 @@ queue):
    the highest **payload position** (commit order is not write order).
 3. The boundary is published by a CAS from the snapshot value, so a racing
    commit's lowering survives; then `start_index = N`.
-4. One live pass over `[N, end)` lowers each lane's boundary below any
-   live payload that sits under it.
+4. One live pass over `[N, tail)` lowers each lane's boundary below any
+   live payload that sits under it. `tail` is read once, just after the
+   boundary is published; commits that land later are covered by their
+   own check, so the pass always ends even while producers keep writing.
 5. If a header read in that pass fails (timeout, corruption), every
    boundary rolls back to its pre-call value and the call returns the
    error. `start_index = N` stands — the entries are archived — but no

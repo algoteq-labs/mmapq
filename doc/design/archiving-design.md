@@ -93,9 +93,14 @@ Under the exclusive `archive.lock`:
 3. Raise each appender's `start_offset` to the candidate by a CAS from the
    snapshot value — a racing commit's lowering between snapshot and publish
    must survive — then `start_index = N`.
-4. Make one pass over the live headers, from `N` to the end of the stream.
-   For every live entry whose payload lies below its appender's
-   `start_offset`, lower `start_offset` to it.
+4. Make one pass over the live headers, from `N` to the tail read just
+   after the fence (the last committed index + 1 at that moment). For every
+   live entry whose payload lies below its appender's `start_offset`, lower
+   `start_offset` to it. A commit that lands after the tail was read is
+   covered by its own re-check against the published boundary, so the
+   pass need not chase it — and a producer that commits as fast as the
+   archiver reads can no longer keep the pass running (model checks
+   `cand31_bounded` and `cand31_chase`).
 5. If a header read in that pass fails (mapping timeout, corruption),
    lower every `start_offset` back to its value before this call and return
    the error. `start_index = N` stands — the entries are archived — but no

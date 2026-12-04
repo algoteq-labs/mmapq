@@ -221,6 +221,13 @@ static void rollback_start_offsets(MmapqIndexedBatchArchiver *a, const int64_t *
  * the store-buffering argument. Batch twin: the candidate is the position
  * after the archived batch with the MAXIMUM payload position; the live pass
  * lowers the boundary below any live batch sitting under it. */
+/* Start-index supplier for the live pass's tail search: the archiver holds
+ * archive.lock and has just published start_index, so this reads it back. */
+static int64_t live_pass_start_index_fn(void *ctx)
+{
+    return queue_meta_start_index(((MmapqIndexedBatchArchiver *)ctx)->ro_meta);
+}
+
 static int archive_forward(MmapqIndexedBatchArchiver *a,
                            int64_t current, int64_t index)
 {
@@ -325,7 +332,21 @@ static int archive_forward(MmapqIndexedBatchArchiver *a,
      * HEADER_NULL and would end the pass early, silently leaving the
      * boundary too high. */
     atomic_thread_fence(memory_order_seq_cst);
-    for (int64_t i = index; ; i++) {
+    /* The pass is bounded by the tail read after the fence (CAND-31): a
+     * producer that keeps committing can no longer keep it running. A
+     * commit that lands after this read is covered by its own re-check
+     * against the published boundary (doc/model cand31_bounded: every
+     * safety property holds; cand31_chase shows the unbounded pass). */
+    int serr = 0;
+    int64_t last = mmapqi_header_search_last_index_checked(
+        index, live_pass_start_index_fn, a, a->header_acc, &a->header_buf,
+        a->queue_name, &serr);
+    if (serr != 0) {
+        rollback_start_offsets(a, old);
+        return serr;
+    }
+    int64_t tail = last == HEADER_NULL_INDEX ? index : last + 1;
+    for (int64_t i = index; i < tail; i++) {
         uint64_t hdr;
 #ifdef MMAPQ_TEST_HOOKS
         /* P15 twin: inject at the wrap-result level (see indexed_archiver.c) */
@@ -341,7 +362,7 @@ static int archive_forward(MmapqIndexedBatchArchiver *a,
             rollback_start_offsets(a, old);
             return hrc;
         }
-        if (hdr == HEADER_NULL) break;   /* end of stream */
+        if (hdr == HEADER_NULL) break;   /* not expected below the tail */
         uint8_t aid = header_appender_id(hdr);
         int64_t pos = header_payload_position(hdr);
         int mrc = 0;

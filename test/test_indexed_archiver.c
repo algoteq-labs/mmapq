@@ -2067,6 +2067,46 @@ void test_archiver_live_pass_failure_restores_boundary(void)
 #endif
 }
 
+/* CAND-31: the live pass is bounded by the tail read after the fence. The
+ * hook commits one more message on every pass step (a producer that keeps
+ * up with the archiver); the pass must visit exactly the entries that were
+ * live at the fence (5..9 here) and return. Before the bound it chased the
+ * producer: it ran until the hook stopped appending (C31_CAP steps more). */
+#ifdef MMAPQ_TEST_HOOKS
+#define C31_CAP 200
+static MmapqIndexedAppender *c31_app;
+static int c31_steps;
+static int c31_append_each_step(void)
+{
+    if (c31_steps++ < C31_CAP)
+        TEST_ASSERT_TRUE(mmapq_indexed_appender_append(c31_app, "c", 1) >= 0);
+    return 0;
+}
+#endif
+
+void test_c31_live_pass_stops_at_the_tail(void)
+{
+#ifdef MMAPQ_TEST_HOOKS
+    c31_app = tiny_archivable_appender();
+    for (int k = 0; k < 10; k++)
+        TEST_ASSERT_EQUAL_INT64(k, mmapq_indexed_appender_append(c31_app, "m", 1));
+    MmapqIndexedArchiver *arch = tiny_archiver();
+    c31_steps = 0;
+    mmapq_test_hook_set_archiver_live_pass(c31_append_each_step);
+    int rc = mmapq_indexed_archiver_archive_up_to_index(arch, 5);
+    mmapq_test_hook_set_archiver_live_pass(NULL);
+    TEST_ASSERT_EQUAL_INT(0, rc);
+    TEST_ASSERT_EQUAL_INT(5, c31_steps);              /* entries 5..9, no more */
+    TEST_ASSERT_EQUAL_INT64(5, mmapq_indexed_archiver_start_index(arch));
+    /* the five messages committed during the pass are all there */
+    TEST_ASSERT_EQUAL_INT64(15, mmapq_indexed_appender_append(c31_app, "z", 1));
+    mmapq_indexed_archiver_close(arch);
+    mmapq_indexed_appender_close(c31_app);
+#else
+    TEST_IGNORE_MESSAGE("needs MMAPQ_TEST_HOOKS (normal-loop build only)");
+#endif
+}
+
 /* CAND-37: a slow-path commit's re-check min landing between the archiver's
  * start_offset snapshot and its publish must not be erased by the publish.
  * Pre-fix the publish is a plain store: X (uncommitted at 64) commits racing
@@ -3240,6 +3280,7 @@ int main(void)
     RUN_TEST(test_commit_archive_race_stress);
     RUN_TEST(test_commit_racing_archive_lowers_boundary);
     RUN_TEST(test_archiver_live_pass_failure_restores_boundary);
+    RUN_TEST(test_c31_live_pass_stops_at_the_tail);
     RUN_TEST(test_archive_publish_cas_survives_racing_commit_min);
     RUN_TEST(test_reclaim_deletes_only_marked_still_archivable);
     RUN_TEST(test_c56_print_summary_lists_surviving_payload_files);
