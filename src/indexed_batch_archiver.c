@@ -214,8 +214,10 @@ static void rollback_start_offsets(MmapqIndexedBatchArchiver *a, const int64_t *
     }
 }
 
-/* Start-index supplier for the live pass's tail search: the archiver holds
- * archive.lock and has just published start_index, so this reads it back. */
+/* Start-index supplier for the tail searches of the live pass and of the
+ * listing scan. Both callers hold archive.lock: the live pass exclusively,
+ * having just published start_index; the listing shared, so start_index
+ * cannot move under it. This reads it back. */
 static int64_t live_pass_start_index_fn(void *ctx)
 {
     return queue_meta_start_index(((MmapqIndexedBatchArchiver *)ctx)->ro_meta);
@@ -602,10 +604,18 @@ static int archivable_files_locked(
      * see indexed_archiver.c for the full rationale. The checked read is
      * required — the plain read maps a mapping timeout to HEADER_NULL and
      * would end the scan early, silently skipping the cap. Placed before
-     * any strdup: a scan failure has no partial listing to free. */
+     * any strdup: a scan failure has no partial listing to free. The scan
+     * stops at the tail read here, after the intent loads (the CAND-31
+     * bound, applied to the listing) — see indexed_archiver.c. */
     int64_t live_floor[MAX_APPENDERS];
     for (int i = 0; i < MAX_APPENDERS; i++) live_floor[i] = OFFSET_NOT_SET;
-    for (int64_t i = start; ; i++) {
+    int serr = 0;
+    int64_t last = mmapqi_header_search_last_index_checked(
+        start, live_pass_start_index_fn, a, a->header_acc, &a->header_buf,
+        a->queue_name, &serr);
+    if (serr != 0) return serr;
+    int64_t tail = last == HEADER_NULL_INDEX ? start : last + 1;
+    for (int64_t i = start; i < tail; i++) {
         uint64_t hdr;
 #ifdef MMAPQ_TEST_HOOKS
         if (listing_scan_hook != NULL && listing_scan_hook() != 0)

@@ -1736,6 +1736,45 @@ void test_c31_batch_live_pass_stops_at_the_tail(void)
 #endif
 }
 
+/* CAND-31 twin in the batch listing: the archivable_files scan stops at
+ * the tail read after the intent loads, even while the hook commits one
+ * more batch on every scan step. */
+#ifdef MMAPQ_TEST_HOOKS
+static int c31l_append_each_step(void)
+{
+    /* the queue holds 0..9 before the listing, so step k commits 10 + k */
+    if (c31_steps < C31_CAP)
+        TEST_ASSERT_EQUAL_INT64(10 + c31_steps,
+            mmapq_indexed_batch_appender_append_and_commit(c31_app, "c", 1));
+    c31_steps++;
+    return 0;
+}
+#endif
+
+void test_c31_batch_listing_scan_stops_at_the_tail(void)
+{
+#ifdef MMAPQ_TEST_HOOKS
+    c31_app = tiny_archivable_batch_appender(0);
+    for (int k = 0; k < 10; k++)
+        TEST_ASSERT_EQUAL_INT64(k, mmapq_indexed_batch_appender_append_and_commit(c31_app, "m", 1));
+    MmapqIndexedBatchArchiver *arch = tiny_batch_archiver();
+    TEST_ASSERT_EQUAL_INT(0, mmapq_indexed_batch_archiver_archive_up_to_index(arch, 5));
+    c31_steps = 0;
+    mmapq_test_hook_set_batch_archiver_listing_scan(c31l_append_each_step);
+    char *paths[64] = {0};
+    int n = mmapq_indexed_batch_archiver_archivable_files(arch, paths, 64);
+    mmapq_test_hook_set_batch_archiver_listing_scan(NULL);
+    TEST_ASSERT_GREATER_OR_EQUAL(0, n);
+    for (int i = 0; i < n; i++) free(paths[i]);
+    TEST_ASSERT_EQUAL_INT(5, c31_steps);              /* batches 5..9, no more */
+    TEST_ASSERT_EQUAL_INT64(15, mmapq_indexed_batch_appender_append_and_commit(c31_app, "z", 1));
+    mmapq_indexed_batch_archiver_close(arch);
+    mmapq_indexed_batch_appender_close(c31_app);
+#else
+    TEST_IGNORE_MESSAGE("needs MMAPQ_TEST_HOOKS (normal-loop build only)");
+#endif
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -1787,5 +1826,6 @@ int main(void)
     RUN_TEST(test_c60_batch_archivable_checked_short_meta_is_enotready);
     RUN_TEST(test_c60_batch_archivable_checked_sticky_is_stable);
     RUN_TEST(test_c31_batch_live_pass_stops_at_the_tail);
+    RUN_TEST(test_c31_batch_listing_scan_stops_at_the_tail);
     return UNITY_END();
 }

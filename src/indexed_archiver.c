@@ -202,8 +202,10 @@ static void rollback_start_offsets(MmapqIndexedArchiver *a, const int64_t *old)
     }
 }
 
-/* Start-index supplier for the live pass's tail search: the archiver holds
- * archive.lock and has just published start_index, so this reads it back. */
+/* Start-index supplier for the tail searches of the live pass and of the
+ * listing scan. Both callers hold archive.lock: the live pass exclusively,
+ * having just published start_index; the listing shared, so start_index
+ * cannot move under it. This reads it back. */
 static int64_t live_pass_start_index_fn(void *ctx)
 {
     return queue_meta_start_index(((MmapqIndexedArchiver *)ctx)->ro_meta);
@@ -602,11 +604,24 @@ static int archivable_files_locked(
      * high. A header CASed after the scan passed its slot is inside the
      * commit's window — covered by the intent term above (CAND-54),
      * not by this scan. Placed before any strdup: a scan failure has no
-     * partial listing to free. */
+     * partial listing to free.
+     * The scan stops at the tail read here, after the intent loads (the
+     * CAND-31 bound, applied to the listing): before the bound it ran to
+     * the first HEADER_NULL, so a producer committing as fast as the scan
+     * read kept it running. A header committed after this read is in the
+     * same position as one CASed after the scan passed its slot (doc/model
+     * cand35_bounded_listing*; reading the tail before the start_offset
+     * loads loses live data — cand35_bounded_listing_before_so). */
     int64_t live_floor[MAX_APPENDERS];
     for (int i = 0; i < MAX_APPENDERS; i++) live_floor[i] = OFFSET_NOT_SET;
     if (!queue_meta_fixed_size_8bytes(m)) {
-        for (int64_t i = start; ; i++) {
+        int serr = 0;
+        int64_t last = mmapqi_header_search_last_index_checked(
+            start, live_pass_start_index_fn, a, a->header_acc, &a->header_buf,
+            a->queue_name, &serr);
+        if (serr != 0) return serr;
+        int64_t tail = last == HEADER_NULL_INDEX ? start : last + 1;
+        for (int64_t i = start; i < tail; i++) {
             uint64_t hdr;
 #ifdef MMAPQ_TEST_HOOKS
             if (listing_scan_hook != NULL && listing_scan_hook() != 0)

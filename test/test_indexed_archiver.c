@@ -2109,6 +2109,47 @@ void test_c31_live_pass_stops_at_the_tail(void)
 #endif
 }
 
+/* CAND-31 twin in the listing: the live-header scan of archivable_files is
+ * bounded by the tail read after the intent loads. The scan hook commits
+ * one more message on every scan step; the scan must read exactly the
+ * entries live at the tail read (5..9) and return. Before the bound it
+ * chased the producer until the hook stopped appending. */
+#ifdef MMAPQ_TEST_HOOKS
+static int c31l_append_each_step(void)
+{
+    /* the queue holds 0..9 before the listing, so step k commits 10 + k */
+    if (c31_steps < C31_CAP)
+        TEST_ASSERT_EQUAL_INT64(10 + c31_steps,
+            mmapq_indexed_appender_append(c31_app, "c", 1));
+    c31_steps++;
+    return 0;
+}
+#endif
+
+void test_c31_listing_scan_stops_at_the_tail(void)
+{
+#ifdef MMAPQ_TEST_HOOKS
+    c31_app = tiny_archivable_appender();
+    for (int k = 0; k < 10; k++)
+        TEST_ASSERT_EQUAL_INT64(k, mmapq_indexed_appender_append(c31_app, "m", 1));
+    MmapqIndexedArchiver *arch = tiny_archiver();
+    TEST_ASSERT_EQUAL_INT(0, mmapq_indexed_archiver_archive_up_to_index(arch, 5));
+    c31_steps = 0;
+    mmapq_test_hook_set_archiver_listing_scan(c31l_append_each_step);
+    char *paths[64] = {0};
+    int n = mmapq_indexed_archiver_archivable_files(arch, paths, 64);
+    mmapq_test_hook_set_archiver_listing_scan(NULL);
+    TEST_ASSERT_GREATER_OR_EQUAL(0, n);
+    free_paths(paths, n);
+    TEST_ASSERT_EQUAL_INT(5, c31_steps);              /* entries 5..9, no more */
+    TEST_ASSERT_EQUAL_INT64(15, mmapq_indexed_appender_append(c31_app, "z", 1));
+    mmapq_indexed_archiver_close(arch);
+    mmapq_indexed_appender_close(c31_app);
+#else
+    TEST_IGNORE_MESSAGE("needs MMAPQ_TEST_HOOKS (normal-loop build only)");
+#endif
+}
+
 /* CAND-37: a slow-path commit's re-check min landing between the archiver's
  * start_offset snapshot and its publish must not be erased by the publish.
  * Pre-fix the publish is a plain store: X (uncommitted at 64) commits racing
@@ -3283,6 +3324,7 @@ int main(void)
     RUN_TEST(test_commit_racing_archive_lowers_boundary);
     RUN_TEST(test_archiver_live_pass_failure_restores_boundary);
     RUN_TEST(test_c31_live_pass_stops_at_the_tail);
+    RUN_TEST(test_c31_listing_scan_stops_at_the_tail);
     RUN_TEST(test_archive_publish_cas_survives_racing_commit_min);
     RUN_TEST(test_reclaim_deletes_only_marked_still_archivable);
     RUN_TEST(test_c56_print_summary_lists_surviving_payload_files);

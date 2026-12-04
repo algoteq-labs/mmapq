@@ -231,6 +231,15 @@ over a longer one leaves stale bytes that a later recovery would misread.
   commit intent while one is set (a file a stalled commit is about to
   publish into is never listed).
 
+The live-header scan runs from `start_index` to the tail read after the
+intent loads, the same bound as the archiver's live pass. A header
+committed after that read is covered the way one committed after the scan
+passed its slot always was — by the intent term — so the scan need not
+chase it, and a producer that commits as fast as the listing reads can no
+longer keep the call running (model checks `cand35_bounded_listing*`; the
+tail read before the `start_offset` loads loses live data,
+`cand35_bounded_listing_before_so`).
+
 `reclaim_files()` re-lists through this same listing, so its re-check
 carries the cap too.
 

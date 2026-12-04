@@ -206,8 +206,8 @@ schema bump.
 - **C5 — archiver and lister:** publish by CAS from the snapshot; the
   per-lane listing bound is `min(start_offset, live_floor, intent)` from
   the live-header scan; the listing loads `start_offset`, then the
-  intents, then scans; reclaim re-lists and unlinks in one `archive.lock`
-  shared hold.
+  intents, then reads the tail, then scans up to it; reclaim re-lists and
+  unlinks in one `archive.lock` shared hold.
 - **C6 — join:** never write over existing bytes; never read headers
   below `start_index`; a no-live-entry join anchors at
   `max(start_offset, archive_offset)` and clears a stale intent.
