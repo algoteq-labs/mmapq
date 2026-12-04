@@ -1706,8 +1706,10 @@ static MmapqIndexedBatchAppender *c31_app;
 static int c31_steps;
 static int c31_append_each_step(void)
 {
-    if (c31_steps++ < C31_CAP)
-        TEST_ASSERT_TRUE(mmapq_indexed_batch_appender_append_and_commit(c31_app, "c", 1) >= 0);
+    /* the queue holds 0..9 before the pass, so step k commits index 10 + k */
+    if (c31_steps < C31_CAP)
+        TEST_ASSERT_EQUAL_INT64(10 + c31_steps, mmapq_indexed_batch_appender_append_and_commit(c31_app, "c", 1));
+    c31_steps++;
     return 0;
 }
 #endif
