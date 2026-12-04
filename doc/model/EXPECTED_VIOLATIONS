@@ -12,6 +12,7 @@ no_fence_archiver I1
 no_fence_committer I1
 cand33_arbitrary_commit HeadersReferenceMessages
 cand31_chase PassWithinSnapshot
+cand31_bounded_late_nofence I1
 cand35_crash I1
 cand35_no_wait_listing_cap NoLiveLoss
 cand35_narrow_wait NoLiveLoss
@@ -26,4 +27,5 @@ cand54_no_minskip NoDeleteUnderPending
 cand54l_clear_before_cas NoLiveLoss
 cand54l_scan_before_intents NoLiveLoss
 cand54l_no_live_floor NoLiveLoss
+cand35_bounded_listing_before_so NoLiveLoss
 cand54l_intent_na2_core_witness WitnessSlowCommitCrossDelete

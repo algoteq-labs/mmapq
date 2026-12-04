@@ -56,15 +56,15 @@ be narrowed to the pre-CAS window.
 | Uncommitted append | `AppendUncommitted` | `mmapq_indexed_appender_append_uncommitted` |
 | Commit | `Commit` picks fast path iff offset = last appended (`FastCommit`), else slow path: `SlowPreCheck` (load start_offset, EINVAL if below), `SlowCAS`, `SlowRecheck` (after seq_cst fence), `SlowMin` (atomic-min) | `mmapq_indexed_appender_commit` |
 | Crash | `Crash` at any appender step; pending payloads become dead | process death (kill -9) |
-| Forward archive | `ForwardStart` (validate, candidate = end of highest-position archived message, snapshot `old`), `Publish` (CAS from the snapshot per lane — CAND-37), `PublishSi`, `Fence`, `PassStep` (checked header read, atomic-min), `PassFail` (rollback to `old`), `Finish` | `archive_forward_variable` (publish via `appender_meta_start_offset_cas`), `rollback_start_offsets` in `indexed_archiver.c` |
+| Forward archive | `ForwardStart` (validate, candidate = end of highest-position archived message, snapshot `old`), `Publish` (CAS from the snapshot per lane — CAND-37), `PublishSi`, `Fence`, `TakeSnap` (the tail search after the fence, its own step under `LateSnap`), `PassStep` (checked header read, atomic-min), `PassFail` (rollback to `old`), `Finish` | `archive_forward_variable` (publish via `appender_meta_start_offset_cas`), `rollback_start_offsets` in `indexed_archiver.c` |
 | Undo | `UndoStart` (check files exist, lower to lowest restored position), `UndoSi` | backward branch of `archive_up_to_index_locked` |
-| Listing / deletion | `List1` (mark), `List2`+`Delete` fused under `AtomicDelete=TRUE` (re-list, intersect, unlink in one step); unfused (`Delete` outside the lock) for the hand protocol; `Bound(a)` = `min(so[a], LowestLive(a))` under `ListingLivePass` | `archivable_files` (mark); `mmapq_indexed_archiver_reclaim_files` + batch twin (fused); the hand-deleter protocol in `../design/archiving-design.md` "Deleting files" (unfused); the cap: the live-header scan in `archivable_files_locked` (both twins), checked reads, first `HEADER_NULL` ends the scan |
+| Listing / deletion | `List1` (mark), `List2`+`Delete` fused under `AtomicDelete=TRUE` (re-list, intersect, unlink in one step); unfused (`Delete` outside the lock) for the hand protocol; `Bound(a)` = `min(so[a], LowestLive(a))` under `ListingLivePass` | `archivable_files` (mark); `mmapq_indexed_archiver_reclaim_files` + batch twin (fused); the hand-deleter protocol in `../design/archiving-design.md` "Deleting files" (unfused); the cap: the live-header scan in `archivable_files_locked` (both twins), checked reads, up to the tail read after the intent loads (`RTail` under `ListingTail = "after_intents"`) |
 | Hand-deleter undo rule | `UndoStart` guard (`UndoRule`) | the hand-deleter paragraph in `../design/archiving-design.md` "Deleting files" |
 | Memory | `Flush` drains the archiver's buffered `start_offset`/`archive_offset` stores | store buffer, closed by the archiver's seq_cst fence |
 | Uncommitted iteration (CAND-49) | `IterateUncommitted` refills the pending set from the lane's surviving uncommitted positions at or above the archive line (`IterEffAoffChoices`: acquire si first, then the line — the D-G publication rule; the harmless early-line direction is a modelled nondeterministic choice) | the `_checked` iterator factories (snapshot at init; refill on yield) |
 | The pending flag (CAND-49) | `flag[a]` — the `last_pending_offset` tail; set only by `AppendUncommitted`, cleared on commit success/overtake and by `Crash`/`Join`; the set is uniform, the flag is modelled | `indexed_appender.c` `last_pending_offset` (§3.3/§3.4 double conjunct) |
 | The archive line (D-G) | `aoff[a]` — raised only by a forward archive (`Publish`/`Flush`, `Max2`); never lowered. `ArchiveLineMonotonic` pins it | `appender_meta.archive_offset` — see `doc/design/archive-boundaries.md` |
-| Commit intent (CAND-54; landed 2026-10-25 as `6ce02cf`; spec `audit/CAND-54-spec.md`) | `CommitIntent`: slow-path commit stores `intent[a]` before the pre-check (`SlowIntent`, c0), clears it last (`SlowClear`, c5; refusal path c5r); crash leaves it stale, `Join` clears it (plain). The re-list is decomposed (`RLoadSo` → `RLoadIntents` → `RScan` → `RCompute`) with `Bound` gaining the inflight term, the SH hold transcribed as the `UndoStart` mid-round guard; `WaitAssumption` is off. Amendment H: `MinSkipArchived` — the commit min is skipped when the committed entry is already archived (`cidx[a] < si`; in code the si read runs under a brief `archive.lock` SH hold taken on the fired re-check path only) | the `indexed_appender.c` slow path + its `indexed_batch_appender.c` twin; the intent slot at appender-meta byte 24; `archivable_files_locked` load order; `reclaim_files` SH hold |
+| Commit intent (CAND-54; landed 2026-10-25 as `6ce02cf`; spec `audit/CAND-54-spec.md`) | `CommitIntent`: slow-path commit stores `intent[a]` before the pre-check (`SlowIntent`, c0), clears it last (`SlowClear`, c5; refusal path c5r); crash leaves it stale, `Join` clears it (plain). The re-list is decomposed (`RLoadSo` → `RLoadIntents` → [`RTail`] → `RScan` → `RCompute`) with `Bound` gaining the inflight term, the SH hold transcribed as the `UndoStart` mid-round guard; `WaitAssumption` is off. Amendment H: `MinSkipArchived` — the commit min is skipped when the committed entry is already archived (`cidx[a] < si`; in code the si read runs under a brief `archive.lock` SH hold taken on the fired re-check path only) | the `indexed_appender.c` slow path + its `indexed_batch_appender.c` twin; the intent slot at appender-meta byte 24; `archivable_files_locked` load order; `reclaim_files` SH hold |
 
 **Abstractions.** Each appender owns a payload lane; a message occupies
 one position and ends at `p+1`; payload file `f` holds positions
@@ -117,6 +117,8 @@ positions (see Results) adds depth, not exhaustiveness.
 | `WaitPreCasOnly` | Historical record (CAND-35 review): the wait narrowed to the pre-CAS window — UNSAFE even with the cap (`cand35_narrow_wait`); landed so the wait is never narrowed. |
 | `IterateRefill` | CAND-49: enable `IterateUncommitted` (default FALSE; inert by construction when FALSE). |
 | `BoundedPass` | CAND-31 proposal: the live pass stops at the tail seen after the fence. |
+| `LateSnap` | CAND-31 as landed: with `BoundedPass`, the tail is read in a step of its own after the fence (`TakeSnap`), so commits can land between the fence and the read, as in the C. FALSE = the tail is taken at the fence (the original proof). |
+| `ListingTail` | The CAND-31 bound applied to the listing's live-header scan (CommitIntent re-list only): `"off"` = the scan reads every live header; `"after_intents"` = the tail is read in its own step (`RTail`) after the intent loads and the scan stops below it, as in the C; `"before_so"` = mutant, the tail read before the `start_offset` loads (must FAIL). |
 | `ArchFence`, `CommitFence` | The two seq_cst fences. |
 | `WaitAssumption` | The deleter's second listing happens only when no commit is between its pre-check and its re-check (what "wait" in the deletion protocol must achieve). |
 | `NaiveDelete` | Delete straight after one listing. |
@@ -151,6 +153,8 @@ is inert when its switches are FALSE: `current_no_undo` re-run on
 | `cand33_arbitrary_commit` | FAIL | `HeadersReferenceMessages` | — |
 | `cand31_chase` | FAIL | `PassWithinSnapshot` | — |
 | `cand31_bounded` | PASS | pass | 117,668,995 |
+| `cand31_bounded_late` (the tail read in its own step after the fence, `LateSnap`; tier 2) | PASS | pass | 121,887,993 (1 h 12 min on 2 cores, 2026-12-05) |
+| `cand31_bounded_late_nofence` (its canary: no archiver fence) | FAIL | `I1` | — |
 | `cand35_crash` | FAIL | `I1` | — |
 | `cand35_crash_listing_cap` | PASS | pass | 195,522,487 † |
 | `cand35_no_wait_listing_cap` | FAIL | `NoLiveLoss` | — |
@@ -169,6 +173,9 @@ is inert when its switches are FALSE: `current_no_undo` re-run on
 | `cand54l_clear_before_min` (L) | PASS | pass | 459,672,512 |
 | `cand54l_intent_core` / `cand54l_intent_hand_core` / `cand54l_clear_before_min_core` (L, tier-1 guards) | PASS | pass | 13,908,615 / 15,286,465 / 16,179,432 |
 | `cand54l_intent_core_refill` (L + uncommitted iteration, `IterateRefill = TRUE`; tier 1; + `ArchiveLineNeverDecreases`) | PASS | pass | 20,934,554 (58,481,899 generated, depth 79; 7 min 00 s on 2 cores, 2026-11-08) |
+| `cand35_bounded_listing_core` / `cand35_bounded_listing_hand_core` (the listing scan stops at the tail read after the intent loads, `ListingTail = "after_intents"`; tier 1) | PASS | pass | 24,483,862 / 26,189,727 (7 min 28 s / 9 min 11 s on 2 cores, 2026-12-04) |
+| `cand35_bounded_listing` (the same at the `cand54l_intent` bounds; tier 2) | PASS | pending | first run at the pre-release `--all` |
+| `cand35_bounded_listing_before_so` (mutant: the tail read before the `start_offset` loads) | FAIL | `NoLiveLoss` | — |
 | `cand54l_intent_na2_core` (L; two lanes, NA=2 NIdx=3 NPos=3) | PASS | **incomplete** | 2,494,110,319 explored without violation at the 2026-10-26 host crash; total state space unknown — **not a passing guard** |
 | `cand54l_intent_na2` (L; two lanes, NA=2 NIdx=4 NPos=4) | PASS | **incomplete** | 582,263,069 explored without violation at the 2026-10-25 disk-full stop (TLC StatePoolWriter ENOSPC after ~1.5 h) |
 | `cand54l_intent_na2_hand` (L; two lanes, NA=2 NIdx=4 NPos=4) | PASS | simulation only | — |
@@ -346,6 +353,31 @@ the fence while a producer keeps committing. `cand31_bounded` shows that
 stopping at that tail keeps every safety property: commits that land after
 the tail are covered by their own re-check, and fast-path commits never sit
 below the published boundary.
+
+The C reads the tail with a header search after the fence, not at it, so
+commits can land in between. `cand31_bounded_late` (`LateSnap`) models
+that order and keeps every property; its canary
+`cand31_bounded_late_nofence` (the same without the archiver fence) fails
+`I1`, so the check can see the fence.
+
+The listing's live-header scan has the same unbounded shape; in the C it
+now stops at the tail read after the intent loads.
+`cand35_bounded_listing_core` and `cand35_bounded_listing_hand_core` (the
+landed protocol's tier-1 guards, `cand54l_intent*_core`, with
+`ListingTail = "after_intents"`) keep every property;
+`cand35_bounded_listing`, at the larger `cand54l_intent` bounds, first
+runs at the pre-release `--all`. Reading the
+tail before the `start_offset` loads instead
+(`cand35_bounded_listing_before_so`) loses live data (`NoLiveLoss`): after
+the listing reads the tail, a slow-path commit CASes its header just past
+it and is killed before its re-check (`start_offset` stays raised); the
+appender's re-join clears the stale intent; the listing then loads that
+`start_offset` and an empty intent, scans below the old tail, and lists
+the file holding the live payload. With the tail read after the intent
+loads, such a header is inside the tail, or its commit's intent is
+loaded, or its intent and pre-check come after the `start_offset` load —
+and the pre-check put its payload at or above that value, so its file is
+not listed.
 
 ### CAND-33
 

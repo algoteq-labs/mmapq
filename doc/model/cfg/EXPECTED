@@ -34,6 +34,8 @@ no_fence_committer FAIL 0
 cand33_arbitrary_commit FAIL 0
 cand31_chase FAIL 0
 cand31_bounded PASS 1
+cand31_bounded_late PASS 2
+cand31_bounded_late_nofence FAIL 0
 cand35_crash FAIL 0
 cand35_crash_listing_cap PASS 2
 cand35_no_wait_listing_cap FAIL 0
@@ -56,6 +58,10 @@ cand54l_clear_before_cas FAIL 0
 cand54l_scan_before_intents FAIL 0
 cand54l_no_live_floor FAIL 0
 cand54l_clear_before_min PASS 2
+cand35_bounded_listing PASS 2
+cand35_bounded_listing_core PASS 1
+cand35_bounded_listing_hand_core PASS 1
+cand35_bounded_listing_before_so FAIL 0
 # not reproducible via check.sh (exhaustive only); command in ../README.md
 cand54l_intent_na2 PASS 3
 # not reproducible via check.sh (exhaustive only); command in ../README.md

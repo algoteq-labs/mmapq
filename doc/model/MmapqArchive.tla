@@ -36,6 +36,9 @@ CONSTANTS
     NaiveDelete,     \* delete straight after one listing (no mark/wait)
     BoundedPass,     \* CAND-31 proposal: live pass stops at the tail seen
                      \* right after the fence
+    LateSnap,        \* CAND-31 as landed: the tail is read in its own step
+                     \* after the fence (commits may land in between), as
+                     \* the C does (FALSE = snapshot taken AT the fence)
     AllowCrash,      \* appenders may crash at any step
     AllowUndo,       \* archiver may undo (archive to a lower index)
     AllowTimeout,    \* live-pass header read may fail -> rollback
@@ -84,6 +87,12 @@ CONSTANTS
                      \* lock-free transcription fails hole 1 in TLC
                      \* (cand54_intent NoOverwrite: the re-check raced the
                      \* covering archive).  Kept as the record.
+    ListingTail,     \* CAND-35 twin (bounded listing scan): "off" = the
+                     \* re-list scans every live header; "after_intents" =
+                     \* the tail is read in its own step after the intent
+                     \* load and the scan stops there (the C); "before_so" =
+                     \* mutant, tail read before the start_offset load.
+                     \* Only evaluated when CommitIntent.
     LineFloor         \* CAND-54 amendment L (reviewer 2026-10-24),
                      \* lock-free: (i) the overtaken pre-check compares
                      \* against max(start_offset, archive_offset); (ii) a
@@ -158,12 +167,13 @@ VARIABLES
     dpc, markedH, markedP, todoH, todoP,
     \* CAND-54: decomposed re-list scratch (per-lane snapshots of
     \* start_offset, the intents, and the live-header scan)
-    lso, lin, lscan
+    lso, lin, lscan,
+    ltail       \* CAND-35 twin: the re-list's tail (inert unless ListingTail)
 
 dataVars == <<hdr, si, so, aoff, aoffPrev, intent, written, lost, delP, delH, overwrite>>
 appVars  == <<apc, cur, pos, lastApp, pend, flag, loaded, crashes, cidx>>
 arcVars  == <<xpc, xN, cand, old, xi, xlane, snap, sbSo, sbAoff>>
-delVars  == <<dpc, markedH, markedP, todoH, todoP, lso, lin, lscan>>
+delVars  == <<dpc, markedH, markedP, todoH, todoP, lso, lin, lscan, ltail>>
 vars     == <<dataVars, appVars, arcVars, delVars>>
 
 FreeSlots == {i \in Idx : hdr[i] = Null}
@@ -203,6 +213,7 @@ Init ==
     /\ lso = [a \in Appenders |-> 0]
     /\ lin = [a \in Appenders |-> Empty]
     /\ lscan = [a \in Appenders |-> NPos]
+    /\ ltail = NIdx
 
 -----------------------------------------------------------------------------
 (* ============================ APPENDER ==================================*)
@@ -598,10 +609,19 @@ PublishSi ==
 Fence ==
     /\ xpc = "fence"
     /\ ArchFence => \A a \in Appenders : sbSo[a] = -1 /\ sbAoff[a] = -1
-    /\ snap' = Tail
+    /\ snap' = IF LateSnap THEN snap ELSE Tail
     /\ xi' = xN
-    /\ xpc' = "pass"
+    /\ xpc' = IF LateSnap THEN "snap" ELSE "pass"
     /\ UNCHANGED <<dataVars, appVars, xN, cand, old, xlane, sbSo, sbAoff, delVars>>
+
+(* CAND-31 as landed (LateSnap): the tail search runs after the fence, in *)
+(* a step of its own, so commits can land between the fence and the read *)
+(* (mmapqi_header_search_last_index_checked in both archivers).          *)
+TakeSnap ==
+    /\ xpc = "snap"
+    /\ snap' = Tail
+    /\ xpc' = "pass"
+    /\ UNCHANGED <<dataVars, appVars, xN, cand, old, xi, xlane, sbSo, sbAoff, delVars>>
 
 (* step 4: one pass over live headers from N with the CHECKED read,        *)
 (* lowering each lane's boundary below any live payload under it.          *)
@@ -654,7 +674,7 @@ UndoStart ==
     \* stale mid-round lso (cand54_clear_before_min bring-up trace:
     \* undo lowers so between RLoadSo and RCompute, the stale bound
     \* deletes a restored file).
-    /\ CommitIntent => dpc \notin {"r_in", "r_scan", "r_c"}
+    /\ CommitIntent => dpc \notin {"r_so", "r_in", "r_tail", "r_scan", "r_c"}
     /\ \E N \in 0..(si-1) :
          LET R == N..(si-1) IN
          /\ \A i \in R : /\ hdr[i] # Null
@@ -676,7 +696,7 @@ UndoSi ==
                    appVars, xN, cand, old, xi, xlane, snap, sbSo, sbAoff, delVars>>
 
 ArchiverNext ==
-    \/ ForwardStart \/ Publish \/ PublishSi \/ Fence \/ PassStep
+    \/ ForwardStart \/ Publish \/ PublishSi \/ Fence \/ TakeSnap \/ PassStep
     \/ PassFail \/ Finish \/ UndoStart \/ UndoSi
     \/ \E a \in Appenders : Flush(a) \/ FlushAoff(a) \/ FlushSo(a)
 
@@ -687,6 +707,11 @@ ArchiverNext ==
 
 LowestLive(a) ==
     LET ps == {hdr[i][2] : i \in {j \in LiveIdx : hdr[j][1] = a}}
+    IN IF ps = {} THEN NPos ELSE MinOf(ps)
+
+(* CAND-35 twin: the scan stops below the tail read earlier (ltail).     *)
+LowestLiveBelow(a, b) ==
+    LET ps == {hdr[i][2] : i \in {j \in LiveIdx : hdr[j][1] = a /\ j < b}}
     IN IF ps = {} THEN NPos ELSE MinOf(ps)
 
 Bound(a) == IF ListingLivePass THEN Min2(so[a], LowestLive(a)) ELSE so[a]
@@ -713,7 +738,7 @@ List1 ==
          ELSE /\ markedH' = ListedH /\ markedP' = ListedP
               /\ dpc' = "wait"
               /\ UNCHANGED <<todoH, todoP>>
-    /\ UNCHANGED <<dataVars, appVars, arcVars, lso, lin, lscan>>
+    /\ UNCHANGED <<dataVars, appVars, arcVars, lso, lin, lscan, ltail>>
 
 (* Landed protocol (CommitIntent = FALSE): fused re-list under the wait  *)
 (* assumption.                                                           *)
@@ -734,29 +759,44 @@ List2 ==
               /\ todoP' = markedP \cap ListedP
               /\ dpc' = "del"
               /\ UNCHANGED <<hdr, si, so, aoff, aoffPrev, intent, written, lost, delP, delH, overwrite>>
-    /\ UNCHANGED <<markedH, markedP, appVars, arcVars, lso, lin, lscan>>
+    /\ UNCHANGED <<markedH, markedP, appVars, arcVars, lso, lin, lscan, ltail>>
 
 (* CAND-54: the re-list decomposed into load-so -> load-intents -> scan  *)
 (* (the mutant ScanBeforeIntents runs the scan before the intent load).  *)
 (* NO WaitAssumption guard anywhere in this round — the intent replaces  *)
 (* the wait (property 1: no timing assumption).                          *)
+(* CAND-35 twin: the re-list's tail read, a step of its own.  As in the  *)
+(* C, after the intent load ("after_intents"); the mutant reads it       *)
+(* first, before the start_offset load ("before_so").                    *)
+RTail ==
+    /\ CommitIntent /\ ListingTail # "off"
+    /\ IF ListingTail = "before_so"
+         THEN dpc = "wait" /\ xpc = "idle" /\ dpc' = "r_so"
+         ELSE dpc = "r_tail" /\ dpc' = "r_scan"
+    /\ ltail' = Tail
+    /\ UNCHANGED <<dataVars, appVars, arcVars, markedH, markedP, todoH, todoP, lso, lin, lscan>>
+
 RLoadSo ==
-    /\ CommitIntent /\ dpc = "wait" /\ xpc = "idle"
+    /\ CommitIntent /\ xpc = "idle"
+    /\ dpc = IF ListingTail = "before_so" THEN "r_so" ELSE "wait"
     /\ lso' = so
     /\ dpc' = IF ScanBeforeIntents THEN "r_scan" ELSE "r_in"
-    /\ UNCHANGED <<dataVars, appVars, arcVars, markedH, markedP, todoH, todoP, lin, lscan>>
+    /\ UNCHANGED <<dataVars, appVars, arcVars, markedH, markedP, todoH, todoP, lin, lscan, ltail>>
 
 RLoadIntents ==
     /\ CommitIntent /\ dpc = "r_in"
     /\ lin' = intent
-    /\ dpc' = IF ScanBeforeIntents THEN "r_c" ELSE "r_scan"
-    /\ UNCHANGED <<dataVars, appVars, arcVars, markedH, markedP, todoH, todoP, lso, lscan>>
+    /\ dpc' = IF ScanBeforeIntents THEN "r_c"
+              ELSE IF ListingTail = "after_intents" THEN "r_tail" ELSE "r_scan"
+    /\ UNCHANGED <<dataVars, appVars, arcVars, markedH, markedP, todoH, todoP, lso, lscan, ltail>>
 
 RScan ==
     /\ CommitIntent /\ dpc = "r_scan"
-    /\ lscan' = [a \in Appenders |-> LowestLive(a)]
+    /\ lscan' = [a \in Appenders |->
+                   IF ListingTail = "off" THEN LowestLive(a)
+                   ELSE LowestLiveBelow(a, ltail)]
     /\ dpc' = IF ScanBeforeIntents THEN "r_in" ELSE "r_c"
-    /\ UNCHANGED <<dataVars, appVars, arcVars, markedH, markedP, todoH, todoP, lso, lin>>
+    /\ UNCHANGED <<dataVars, appVars, arcVars, markedH, markedP, todoH, todoP, lso, lin, ltail>>
 
 RCompute ==
     /\ CommitIntent /\ dpc = "r_c"
@@ -772,7 +812,7 @@ RCompute ==
               /\ todoP' = markedP \cap DListedP
               /\ dpc' = "del"
               /\ UNCHANGED <<hdr, si, so, aoff, aoffPrev, intent, written, lost, delP, delH, overwrite>>
-    /\ UNCHANGED <<markedH, markedP, appVars, arcVars, lso, lin, lscan>>
+    /\ UNCHANGED <<markedH, markedP, appVars, arcVars, lso, lin, lscan, ltail>>
 
 (* unlink() happens outside the lock.                                      *)
 Delete ==
@@ -782,10 +822,10 @@ Delete ==
     /\ delH' = delH \cup todoH
     /\ dpc' = "idle"
     /\ UNCHANGED <<hdr, si, so, aoff, aoffPrev, intent, written, overwrite, appVars, arcVars,
-                   markedH, markedP, todoH, todoP, lso, lin, lscan>>
+                   markedH, markedP, todoH, todoP, lso, lin, lscan, ltail>>
 
 DeleterNext == List1 \/ List2 \/ Delete
-    \/ RLoadSo \/ RLoadIntents \/ RScan \/ RCompute
+    \/ RTail \/ RLoadSo \/ RLoadIntents \/ RScan \/ RCompute
 
 -----------------------------------------------------------------------------
 Next ==
