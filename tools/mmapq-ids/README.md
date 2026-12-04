@@ -99,8 +99,13 @@ returning incomplete information as success.
   commit-intent protocol (CAND-54) rests — is void.
 
 This is manual ID administration, not automatic crash recovery or queue repair.
-PID ownership tracking, Rust/Python packages, and general queue verification are
-outside this initial scope.
+PID ownership tracking and general queue verification are outside its scope.
+
+The module is also compiled into both bindings, so registry installs have it:
+Rust `mmapq::admin` (`inspect_appender_ids`, `release_dead_appender_id`) and
+Python `mmapq.admin` (the same two functions, plus the `mmapq-ids` command,
+with this CLI's arguments, output and exit codes). The preconditions above
+apply unchanged.
 
 ## Tests
 

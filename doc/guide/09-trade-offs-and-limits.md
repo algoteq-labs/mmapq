@@ -38,8 +38,9 @@ page uses the same text.
   reads report the entry as archived, and the application chooses to skip
   the gap (`move_to_start()`) or recover from a newer snapshot
   (`move_to_index()`) — [chapter 6](06-archiving-and-reclamation.md#snapshots-plus-archiving).
-- **A SIGKILLed writer's lane needs `mmapq-ids --unset`** — valid on a
-  dead process only (the [restart procedure](05-crash-and-restart.md)).
+- **A SIGKILLed writer's lane needs `mmapq-ids --unset`** (or the
+  bindings' `release_dead_appender_id`) — valid on a dead process only (the
+  [restart procedure](05-crash-and-restart.md)).
 - **Up to 256 writers** per queue, over the queue's whole lifetime unless
   IDs are released.
 - **Maximum message size is `region_size − 4`.**

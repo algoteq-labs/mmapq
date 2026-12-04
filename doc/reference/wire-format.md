@@ -212,8 +212,9 @@ schema bump.
   below `start_index`; a no-live-entry join anchors at
   `max(start_offset, archive_offset)` and clears a stale intent.
 - **C7 — appender-ID lease:** a SIGKILLed writer's lane stays occupied
-  (`MMAPQ_EIDCONFLICT`); release only via `mmapq-ids --unset`, valid only
-  when the holding process is dead.
+  (`MMAPQ_EIDCONFLICT`); release only via `mmapq-ids --unset` (the same
+  module is the bindings' `release_dead_appender_id`), valid only when the
+  holding process is dead.
 
 ## Export stream
 

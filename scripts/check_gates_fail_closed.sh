@@ -121,7 +121,9 @@ echo "PASS: all check_ scripts are registered"
 # so `git checkout` fails (exit 128, swallowed) — the old harness never restored
 # between tests and its results were order-dependent and cumulative.
 # The mmapq-rs subset includes c/src and c/include because build.rs compiles the
-# vendored C mirror; check_readme_examples compiles the crate against it.
+# vendored C mirror; check_readme_examples compiles the crate against it. It
+# also carries the two files of the appender-ID administration module
+# (c/tools/mmapq-ids src + include), which build.rs compiles for mmapq::admin.
 WORK="$TMPDIR/mmapq-gate-work"
 
 copy_subsets() {
@@ -156,6 +158,9 @@ copy_subsets() {
     cp -a "$ROOT/mmapq-rs/tests/." "$WORK/mmapq-rs/tests/"
     cp -a "$ROOT/mmapq-rs/c/src/." "$WORK/mmapq-rs/c/src/"
     cp -a "$ROOT/mmapq-rs/c/include/." "$WORK/mmapq-rs/c/include/"
+    mkdir -p "$WORK/mmapq-rs/c/tools/mmapq-ids/src" "$WORK/mmapq-rs/c/tools/mmapq-ids/include"
+    cp "$ROOT/mmapq-rs/c/tools/mmapq-ids/src/mmapq_appender_id_admin.c" "$WORK/mmapq-rs/c/tools/mmapq-ids/src/"
+    cp "$ROOT/mmapq-rs/c/tools/mmapq-ids/include/mmapq_appender_id_admin.h" "$WORK/mmapq-rs/c/tools/mmapq-ids/include/"
     cp "$ROOT/mmapq-rs/Cargo.toml" "$WORK/mmapq-rs/Cargo.toml"
     cp "$ROOT/mmapq-rs/README.md" "$WORK/mmapq-rs/README.md"
     cp "$ROOT/mmapq-rs/RELEASE-NOTES-0.2.0.md" "$WORK/mmapq-rs/RELEASE-NOTES-0.2.0.md"

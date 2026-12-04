@@ -39,7 +39,8 @@ single atomic CAS. The claim is the commit.
   restarted writer decides. Its lane stays occupied until an operator
   releases it with the `mmapq-ids` tool (`make mmapq-ids`, then
   `tools/mmapq-ids/build/release/mmapq-ids <dir> <queue> --unset <id>`;
-  it is not installed on your PATH; dead processes only —
+  the Python package installs it as `mmapq-ids`, and both bindings have it
+  as `release_dead_appender_id`; dead processes only —
   [the procedure](doc/guide/05-crash-and-restart.md))
 - **No infrastructure** — two processes and a directory (an optional
   in-process mapper thread hides mmap latency)

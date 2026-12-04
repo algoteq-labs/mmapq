@@ -3,9 +3,10 @@
 #
 # Extracts every function name from mmapq-rs/src/ffi.rs and
 # mmapq-py/setup.py cdef, and confirms each is declared in a public
-# header (include/*.h). A function declared in bindings but not in any
-# public header is a regression — it means the binding depends on an
-# internal symbol.
+# header: include/*.h, or the appender-ID administration module's header
+# (tools/mmapq-ids/include/*.h, exposed by both bindings as their admin
+# API). A function declared in bindings but not in any public header is a
+# regression — it means the binding depends on an internal symbol.
 #
 # Usage:
 #   bash scripts/check_binding_symbols.sh
@@ -21,6 +22,7 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
 INCLUDE_DIR="$HERE/include"
+TOOLS_INCLUDE_DIR="${TOOLS_INCLUDE_DIR:-$HERE/tools/mmapq-ids/include}"
 FFI_RS="$HERE/../mmapq-rs/src/ffi.rs"
 SETUP_PY="$HERE/../mmapq-py/setup.py"
 
@@ -66,7 +68,7 @@ extract_cdef_fns() {
 # Check if a function is declared in any public header
 is_in_public_headers() {
     local fn="$1"
-    for hdr in "$INCLUDE_DIR"/*.h; do
+    for hdr in "$INCLUDE_DIR"/*.h "$TOOLS_INCLUDE_DIR"/*.h; do
         if grep -qP '\b'"$fn"'\(' "$hdr" 2>/dev/null; then
             return 0
         fi
@@ -133,15 +135,30 @@ extern "C" {
 }
 EOF
 
-    local pass_exit=0 fail_exit=0
+    # Tools case: a function declared only in the admin module's header
+    mkdir -p "$td/tools"
+    cat > "$td/tools/admin.h" << 'EOF'
+int tool_admin_release(const char *d);
+EOF
+    cat > "$td/ffi/tools.rs" << 'EOF'
+extern "C" {
+    pub fn tool_admin_release(d: *const i8) -> i32;
+}
+EOF
 
-    INCLUDE_DIR="$td/include" FFI_RS="$td/ffi/pass.rs" SETUP_PY=/dev/null main && pass_exit=0 || pass_exit=1
-    INCLUDE_DIR="$td/include" FFI_RS="$td/ffi/fail.rs" SETUP_PY=/dev/null main && fail_exit=0 || fail_exit=1
+    local pass_exit=0 fail_exit=0 tools_exit=0 notools_exit=0
+
+    INCLUDE_DIR="$td/include" TOOLS_INCLUDE_DIR="$td/none" FFI_RS="$td/ffi/pass.rs" SETUP_PY=/dev/null main && pass_exit=0 || pass_exit=1
+    INCLUDE_DIR="$td/include" TOOLS_INCLUDE_DIR="$td/none" FFI_RS="$td/ffi/fail.rs" SETUP_PY=/dev/null main && fail_exit=0 || fail_exit=1
+    INCLUDE_DIR="$td/include" TOOLS_INCLUDE_DIR="$td/tools" FFI_RS="$td/ffi/tools.rs" SETUP_PY=/dev/null main && tools_exit=0 || tools_exit=1
+    INCLUDE_DIR="$td/include" TOOLS_INCLUDE_DIR="$td/none" FFI_RS="$td/ffi/tools.rs" SETUP_PY=/dev/null main 2>/dev/null && notools_exit=0 || notools_exit=1
 
     echo "  self-test pass case: $([ "$pass_exit" -eq 0 ] && echo 'OK' || echo 'FAIL')"
     echo "  self-test fail case: $([ "$fail_exit" -eq 1 ] && echo 'OK' || echo 'FAIL')"
+    echo "  self-test tools-header case: $([ "$tools_exit" -eq 0 ] && echo 'OK' || echo 'FAIL')"
+    echo "  self-test tools-header absent case: $([ "$notools_exit" -eq 1 ] && echo 'OK' || echo 'FAIL')"
 
-    if [ "$pass_exit" -eq 0 ] && [ "$fail_exit" -eq 1 ]; then
+    if [ "$pass_exit" -eq 0 ] && [ "$fail_exit" -eq 1 ] && [ "$tools_exit" -eq 0 ] && [ "$notools_exit" -eq 1 ]; then
         echo "self-test: PASS"
         return 0
     else

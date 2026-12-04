@@ -145,7 +145,7 @@ Regression: `../mmapq-py/tests/test_reader_borrowing.py`
 
 | Tool | Purpose | Status |
 |---|---|---|
-| `mmapq-ids` | Appender ID pool inspection; CAS release of orphaned IDs | available (single-message + batch dirs) |
+| `mmapq-ids` | Appender ID pool inspection; CAS release of orphaned IDs | available (single-message + batch dirs); also Rust `mmapq::admin`, Python `mmapq.admin` and its `mmapq-ids` command |
 | `mmapq-stat` | Read-only queue inspection; `--verify` framing/header cross-check | available; batch framing verify not yet supported |
 
 ---

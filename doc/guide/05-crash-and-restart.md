@@ -104,13 +104,18 @@ A SIGKILLed writer never releases its appender ID: the lane's bit stays set
 in `appender_id_pool`, and re-acquisition is refused with
 `MMAPQ_EIDCONFLICT`. The supported recovery is the operator tool
 **mmapq-ids** ([`tools/mmapq-ids/`](../../tools/mmapq-ids/) — the tool
-README is its contract):
+README is its contract). Its module is also part of both bindings, so a
+crates.io or PyPI install has it too:
 
-```sh
-make mmapq-ids
-tools/mmapq-ids/build/release/mmapq-ids /data orders            # list lanes
-tools/mmapq-ids/build/release/mmapq-ids /data orders --unset 7  # release ID 7
-```
+| | List IDs | Release ID 7 of a dead writer |
+|---|---|---|
+| C (this repository) | `tools/mmapq-ids/build/release/mmapq-ids /data orders` | `… /data orders --unset 7` (after `make mmapq-ids`) |
+| Python (`pip install mmapq`) | `mmapq-ids /data orders` | `mmapq-ids /data orders --unset 7`, or `mmapq.admin.release_dead_appender_id("/data", "orders", 7)` |
+| Rust (`mmapq` crate) | `mmapq::admin::inspect_appender_ids("/data", "orders")` | `mmapq::admin::release_dead_appender_id("/data", "orders", 7)` |
+
+The Python command takes the same arguments and gives the same output and
+exit codes as the C tool. All of them are the same C code, and none of them
+checks whether the holder is alive — the steps below apply to each.
 
 The restart procedure:
 
@@ -123,9 +128,12 @@ The restart procedure:
 2. Work in a maintenance window: producers stopped, automatic restarts
    disabled. Clearing an active ID can let two writers into the same
    payload lane and corrupt the queue.
-3. Run `--unset <id>`. Exit codes: 0 success, 1 already free, 2 error. A
-   successful release changes exactly one bit of exactly one file, with
-   checked synchronous writeback — not a power-loss guarantee.
+3. Run `--unset <id>` (or the binding call). Exit codes: 0 success, 1
+   already free, 2 error. A successful release changes exactly one bit of
+   exactly one file, with checked synchronous writeback — not a power-loss
+   guarantee. If a release reports an error, check whether the bit was
+   cleared (the tool says so; Rust `ReleaseError::bit_cleared`, Python
+   `AppenderIdReleaseError.bit_cleared`) before doing anything else.
 4. Restart the writer with `mmapq_indexed_queue_create_appender_with_id()`
    on its lane. The join finds the end of the lane (on a batch lane it also
    completes an open batch to staged) and commits nothing; the restart walk
