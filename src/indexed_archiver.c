@@ -202,6 +202,13 @@ static void rollback_start_offsets(MmapqIndexedArchiver *a, const int64_t *old)
     }
 }
 
+/* Start-index supplier for the live pass's tail search: the archiver holds
+ * archive.lock and has just published start_index, so this reads it back. */
+static int64_t live_pass_start_index_fn(void *ctx)
+{
+    return queue_meta_start_index(((MmapqIndexedArchiver *)ctx)->ro_meta);
+}
+
 /* ── Forward archiving, variable-size payloads (CAND-30) ───────────────────
  *
  * The deletion boundary is computed from headers, not write order:
@@ -220,13 +227,6 @@ static void rollback_start_offsets(MmapqIndexedArchiver *a, const int64_t *old)
  * publish from being erased by the publish (CAND-37). The residual window
  * — a commit between its CAS and its re-check — is covered by the caller's
  * deletion re-validation (doc/design/archiving-design.md). */
-/* Start-index supplier for the live pass's tail search: the archiver holds
- * archive.lock and has just published start_index, so this reads it back. */
-static int64_t live_pass_start_index_fn(void *ctx)
-{
-    return queue_meta_start_index(((MmapqIndexedArchiver *)ctx)->ro_meta);
-}
-
 static int archive_forward_variable(MmapqIndexedArchiver *a,
                                     int64_t current, int64_t index)
 {

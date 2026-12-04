@@ -214,13 +214,6 @@ static void rollback_start_offsets(MmapqIndexedBatchArchiver *a, const int64_t *
     }
 }
 
-/* ── Forward archiving (CAND-30) ───────────────────────────────────────────
- *
- * The deletion boundary is computed from headers, not write order — see
- * indexed_archiver.c's archive_forward_variable for the full rationale and
- * the store-buffering argument. Batch twin: the candidate is the position
- * after the archived batch with the MAXIMUM payload position; the live pass
- * lowers the boundary below any live batch sitting under it. */
 /* Start-index supplier for the live pass's tail search: the archiver holds
  * archive.lock and has just published start_index, so this reads it back. */
 static int64_t live_pass_start_index_fn(void *ctx)
@@ -228,6 +221,13 @@ static int64_t live_pass_start_index_fn(void *ctx)
     return queue_meta_start_index(((MmapqIndexedBatchArchiver *)ctx)->ro_meta);
 }
 
+/* ── Forward archiving (CAND-30) ───────────────────────────────────────────
+ *
+ * The deletion boundary is computed from headers, not write order — see
+ * indexed_archiver.c's archive_forward_variable for the full rationale and
+ * the store-buffering argument. Batch twin: the candidate is the position
+ * after the archived batch with the MAXIMUM payload position; the live pass
+ * lowers the boundary below any live batch sitting under it. */
 static int archive_forward(MmapqIndexedBatchArchiver *a,
                            int64_t current, int64_t index)
 {
