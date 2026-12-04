@@ -248,6 +248,13 @@ trusted-publisher configuration and the token is never used. The Python
 rehearsal uploads to TestPyPI under a fresh `.dev<run id>` version and
 smoke-tests installing that version from the registry.
 
+Dispatch the rehearsal from a branch, never from a tag: a dispatch runs the
+workflow file of the ref it was started on, and on a tag ref the publish
+conditions hold. The first step of both workflows
+(`.github/release_ref_guard.sh`) refuses a dispatch on any tag before
+anything is built; only a pushed `v*` tag publishes. Its self-test runs in
+each wrapper's package CI job.
+
 A release bump changes every version location together, in the same commit
 per repo:
 
