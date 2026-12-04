@@ -22,6 +22,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
+#include <signal.h>
 
 static const char    *DIR       = "/tmp";
 static const char    *QUEUE     = "mmap_test_ibq";
@@ -3523,6 +3525,101 @@ void test_batch_iterator_probe_batch_resolves_offsets(void)
     rc = system(cmd); (void)rc;
 }
 
+/* ── Copying a stopped batch queue (guarantees.md "Copying a queue") ───── */
+
+/* Grok-1 F9, batch twin: a copy of a batch queue directory with nothing
+ * running is a queue of its own — same batches at the same indexes, the
+ * killed writer's lane still taken, appendable, independent of the
+ * original. */
+#define BQC_SRC  "/tmp/mmap_test_bqcopy_src"
+#define BQC_DST  "/tmp/mmap_test_bqcopy_dst"
+#define BQC_FILE (32768LL * 2)
+
+static void bqc_cleanup(void)
+{
+    if (system("rm -rf " BQC_SRC " " BQC_DST) != 0) { /* best effort */ }
+}
+
+static void bqc_child_killed_writer(void)
+{
+    MmapqIndexedBatchQueue *cq = NULL;
+    MmapqIndexedBatchAppender *a = NULL;
+    if (mmapq_indexed_batch_queue_create(BQC_SRC, "q", 32768, 4, 1, BQC_FILE, 0,
+            TIMEOUT, 0, NULL, NULL, &cq) != 0) _exit(2);
+    if (mmapq_indexed_batch_queue_create_appender_with_id(cq, 1, &a) != 0) _exit(3);
+    if (mmapq_indexed_batch_appender_append_and_commit(a, "k0", 2) != 0) _exit(4);
+    if (mmapq_indexed_batch_appender_append_and_commit(a, "k1", 2) != 1) _exit(5);
+    raise(SIGKILL);
+    _exit(7);
+}
+
+static void bqc_expect(MmapqIndexedBatchReader *r, int64_t i, uint8_t lane)
+{
+    MmapqBatchReadingContext ctx = {0};
+    mmapq_indexed_batch_reader_read(r, i, &ctx);
+    TEST_ASSERT_EQUAL_INT(MMAPQ_BATCH_ENTRY_AVAILABLE, ctx.status);
+    TEST_ASSERT_EQUAL_INT32(1, ctx.message_count);
+    TEST_ASSERT_EQUAL_UINT8(lane, ctx.appender_id);
+}
+
+void test_copy_of_a_stopped_batch_queue_is_a_queue(void)
+{
+#if !defined(__SANITIZE_THREAD__)
+    bqc_cleanup();
+    mkdir(BQC_SRC, 0775);
+    pid_t pid = fork();
+    TEST_ASSERT_NOT_EQUAL(-1, pid);
+    if (pid == 0) bqc_child_killed_writer();
+    int st = 0;
+    TEST_ASSERT_EQUAL_INT(pid, waitpid(pid, &st, 0));
+    TEST_ASSERT_TRUE(WIFSIGNALED(st) && WTERMSIG(st) == SIGKILL);
+
+    MmapqIndexedBatchQueue *oq = NULL;
+    MmapqIndexedBatchAppender *a = NULL;
+    TEST_ASSERT_EQUAL_INT(0, mmapq_indexed_batch_queue_create(BQC_SRC, "q", 32768, 4, 1,
+        BQC_FILE, 0, TIMEOUT, 0, NULL, NULL, &oq));
+    TEST_ASSERT_EQUAL_INT(0, mmapq_indexed_batch_queue_create_appender_with_id(oq, 0, &a));
+    TEST_ASSERT_EQUAL_INT64(2, mmapq_indexed_batch_appender_append_and_commit(a, "p2", 2));
+    mmapq_indexed_batch_appender_close(a);
+    mmapq_indexed_batch_queue_close(oq);
+
+    TEST_ASSERT_EQUAL_INT(0, mkdir(BQC_DST, 0775));
+    TEST_ASSERT_EQUAL_INT(0, system("cp -a " BQC_SRC "/q " BQC_DST "/q"));
+
+    MmapqIndexedBatchQueue *cq = NULL;
+    TEST_ASSERT_EQUAL_INT(0, mmapq_indexed_batch_queue_create(BQC_DST, "q", 32768, 4, 1,
+        BQC_FILE, 0, TIMEOUT, 0, NULL, NULL, &cq));
+    MmapqIndexedBatchReader *r = NULL;
+    TEST_ASSERT_EQUAL_INT(0, mmapq_indexed_batch_queue_create_reader(cq, &r));
+    bqc_expect(r, 0, 1);
+    bqc_expect(r, 1, 1);
+    bqc_expect(r, 2, 0);
+    MmapqBatchReadingContext ctx = {0};
+    mmapq_indexed_batch_reader_read(r, 3, &ctx);
+    TEST_ASSERT_EQUAL_INT(MMAPQ_BATCH_ENTRY_END_OF_STREAM, ctx.status);
+
+    MmapqIndexedBatchAppender *ca = NULL;
+    TEST_ASSERT_EQUAL_INT(MMAPQ_EIDCONFLICT,
+        mmapq_indexed_batch_queue_create_appender_with_id(cq, 1, &ca));
+    TEST_ASSERT_EQUAL_INT(0, mmapq_indexed_batch_queue_create_appender_with_id(cq, 0, &ca));
+    TEST_ASSERT_EQUAL_INT64(3, mmapq_indexed_batch_appender_append_and_commit(ca, "c3", 2));
+    mmapq_indexed_batch_appender_close(ca);
+
+    TEST_ASSERT_EQUAL_INT(0, mmapq_indexed_batch_queue_create(BQC_SRC, "q", 32768, 4, 1,
+        BQC_FILE, 0, TIMEOUT, 0, NULL, NULL, &oq));
+    TEST_ASSERT_EQUAL_INT(0, mmapq_indexed_batch_queue_create_appender_with_id(oq, 2, &a));
+    TEST_ASSERT_EQUAL_INT64(3, mmapq_indexed_batch_appender_append_and_commit(a, "o3", 2));
+    mmapq_indexed_batch_appender_close(a);
+    mmapq_indexed_batch_queue_close(oq);
+    bqc_expect(r, 3, 0);                     /* the copy's own index 3 */
+    mmapq_indexed_batch_reader_close(r);
+    mmapq_indexed_batch_queue_close(cq);
+    bqc_cleanup();
+#else
+    TEST_IGNORE_MESSAGE("fork pin; not under TSan");
+#endif
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -3629,5 +3726,6 @@ int main(void)
     RUN_TEST(test_batch_iterator_exhaust_positions_at_batch_end);
     RUN_TEST(test_batch_iterator_next_payload_position_marks_next_batch_start);
     RUN_TEST(test_batch_iterator_probe_batch_resolves_offsets);
+    RUN_TEST(test_copy_of_a_stopped_batch_queue_is_a_queue);
     return UNITY_END();
 }

@@ -4169,6 +4169,107 @@ void test_min_ring_size_valid_regions_power_of_two_and_span(void)
     }
 }
 
+/* ── Copying a stopped queue (guarantees.md "Copying a queue") ─────────── */
+
+/* Grok-1 F9: a file-by-file copy of a queue directory with nothing running
+ * on it is a queue of its own — same entries at the same indexes, the
+ * killed writer's lane still taken (as in the original), appendable, and
+ * independent of the original. */
+#define QC_SRC   "/tmp/mmap_test_qcopy_src"
+#define QC_DST   "/tmp/mmap_test_qcopy_dst"
+#define QC_FILE  (32768LL * 2)
+
+static void qc_cleanup(void)
+{
+    if (system("rm -rf " QC_SRC " " QC_DST) != 0) { /* best effort */ }
+}
+
+static void qc_child_killed_writer(void)
+{
+    MmapqIndexedQueue *cq = NULL;
+    MmapqIndexedAppender *a = NULL;
+    if (mmapq_indexed_queue_create(QC_SRC, "q", 32768, 4, 1, QC_FILE, 0,
+            TIMEOUT_NS, 0, NULL, NULL, &cq) != 0) _exit(2);
+    if (mmapq_indexed_queue_create_appender_with_id(cq, 1, &a) != 0) _exit(3);
+    if (mmapq_indexed_appender_append(a, "k0", 2) != 0) _exit(4);
+    if (mmapq_indexed_appender_append(a, "k1", 2) != 1) _exit(5);
+    if (mmapq_indexed_appender_append_uncommitted(a, "uu", 2) < 0) _exit(6);
+    raise(SIGKILL);
+    _exit(7);
+}
+
+static void qc_expect(MmapqIndexedReader *r, int64_t i, const char *want)
+{
+    MmapqReadingContext ctx = {0};
+    mmapq_indexed_reader_read(r, i, &ctx);
+    TEST_ASSERT_EQUAL_INT(MMAPQ_ENTRY_AVAILABLE, ctx.status);
+    TEST_ASSERT_EQUAL_INT32((int32_t)strlen(want), ctx.length);
+    TEST_ASSERT_EQUAL_MEMORY(want, ctx.data, strlen(want));
+}
+
+void test_copy_of_a_stopped_queue_is_a_queue(void)
+{
+#if !defined(__SANITIZE_THREAD__)
+    qc_cleanup();
+    mkdir(QC_SRC, 0775);
+    pid_t pid = fork();
+    TEST_ASSERT_NOT_EQUAL(-1, pid);
+    if (pid == 0) qc_child_killed_writer();
+    int st = 0;
+    TEST_ASSERT_EQUAL_INT(pid, waitpid(pid, &st, 0));
+    TEST_ASSERT_TRUE(WIFSIGNALED(st) && WTERMSIG(st) == SIGKILL);
+
+    /* A clean writer on lane 0 appends index 2 and closes: nothing runs. */
+    MmapqIndexedQueue *oq = NULL;
+    MmapqIndexedAppender *a = NULL;
+    TEST_ASSERT_EQUAL_INT(0, mmapq_indexed_queue_create(QC_SRC, "q", 32768, 4, 1,
+        QC_FILE, 0, TIMEOUT_NS, 0, NULL, NULL, &oq));
+    TEST_ASSERT_EQUAL_INT(0, mmapq_indexed_queue_create_appender_with_id(oq, 0, &a));
+    TEST_ASSERT_EQUAL_INT64(2, mmapq_indexed_appender_append(a, "p2", 2));
+    mmapq_indexed_appender_close(a);
+    mmapq_indexed_queue_close(oq);
+
+    TEST_ASSERT_EQUAL_INT(0, mkdir(QC_DST, 0775));
+    TEST_ASSERT_EQUAL_INT(0, system("cp -a " QC_SRC "/q " QC_DST "/q"));
+
+    /* The copy: same entries, same indexes; the uncommitted tail invisible. */
+    MmapqIndexedQueue *cq = NULL;
+    TEST_ASSERT_EQUAL_INT(0, mmapq_indexed_queue_create(QC_DST, "q", 32768, 4, 1,
+        QC_FILE, 0, TIMEOUT_NS, 0, NULL, NULL, &cq));
+    MmapqIndexedReader *r = NULL;
+    TEST_ASSERT_EQUAL_INT(0, mmapq_indexed_queue_create_reader(cq, &r));
+    qc_expect(r, 0, "k0");
+    qc_expect(r, 1, "k1");
+    qc_expect(r, 2, "p2");
+    MmapqReadingContext ctx = {0};
+    mmapq_indexed_reader_read(r, 3, &ctx);
+    TEST_ASSERT_EQUAL_INT(MMAPQ_ENTRY_END_OF_STREAM, ctx.status);
+
+    /* The killed writer's lane is still taken in the copy, as in the
+     * original; release it with mmapq-ids (or the bindings' admin API). */
+    MmapqIndexedAppender *ca = NULL;
+    TEST_ASSERT_EQUAL_INT(MMAPQ_EIDCONFLICT,
+        mmapq_indexed_queue_create_appender_with_id(cq, 1, &ca));
+    TEST_ASSERT_EQUAL_INT(0, mmapq_indexed_queue_create_appender_with_id(cq, 0, &ca));
+    TEST_ASSERT_EQUAL_INT64(3, mmapq_indexed_appender_append(ca, "c3", 2));
+    mmapq_indexed_appender_close(ca);
+
+    /* Independent of the original: its index 3 is its own. */
+    TEST_ASSERT_EQUAL_INT(0, mmapq_indexed_queue_create(QC_SRC, "q", 32768, 4, 1,
+        QC_FILE, 0, TIMEOUT_NS, 0, NULL, NULL, &oq));
+    TEST_ASSERT_EQUAL_INT(0, mmapq_indexed_queue_create_appender_with_id(oq, 0, &a));
+    TEST_ASSERT_EQUAL_INT64(3, mmapq_indexed_appender_append(a, "o3", 2));
+    mmapq_indexed_appender_close(a);
+    mmapq_indexed_queue_close(oq);
+    qc_expect(r, 3, "c3");
+    mmapq_indexed_reader_close(r);
+    mmapq_indexed_queue_close(cq);
+    qc_cleanup();
+#else
+    TEST_IGNORE_MESSAGE("fork pin; not under TSan");
+#endif
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -4289,6 +4390,7 @@ int main(void)
     RUN_TEST(test_c38_create_accepts_non_pow2_file_multiple);
 
     RUN_TEST(test_c51e_rejoin_exact_infile_region_end_sync);
+    RUN_TEST(test_copy_of_a_stopped_queue_is_a_queue);
     RUN_TEST(test_c51e_rejoin_exact_infile_region_end_async);
     RUN_TEST(test_c51e_uncommitted_gap_end_padding);
 

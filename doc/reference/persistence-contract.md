@@ -41,6 +41,13 @@ They do not provide power-loss-durable commit acknowledgments.
   deletion wait: the commit-intent protocol never lists a file a stalled —
   or stopped — commit is about to publish into.)
   See `../design/archiving-design.md`.
+- A queue directory can be copied (`cp -a`, `rsync -a`, a filesystem
+  snapshot) while nothing runs on it — every appender, poller, reader and
+  archiver closed, or its process gone. The copy is a queue of its own,
+  with the same entries at the same indexes. A writer killed before the
+  copy keeps its lane taken in the copy as well; release it there as on
+  the original. Copying while anything writes or archives is not
+  supported: a header can be copied before its payload.
 - `archive.lock` is locked by inode. Deleting or recreating the queue
   directory while an archiver or lister has it open lets two processes
   hold locks on different files. Recreate a queue only with all clients

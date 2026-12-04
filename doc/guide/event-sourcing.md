@@ -168,7 +168,8 @@ or poller and consume from index N:
 - **Recovery** — the processor rebuilding state at startup.
 - **Replication** — a follower staying current.
 - **Debugging** — copy the queue directory from production to a dev
-  machine, replay to the batch *before* the anomaly, attach a debugger,
+  machine (with nothing writing to it — see
+  [the persistence contract](../reference/persistence-contract.md)), replay to the batch *before* the anomaly, attach a debugger,
   and step through the exact command that produced it, against the exact
   state it saw. Not similar state: the state.
 - **Backtesting** — replay a recorded command stream (or feed a captured
