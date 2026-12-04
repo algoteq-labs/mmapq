@@ -99,7 +99,8 @@ void mmapqi_queue_files_scan_free(QueueFileScan *s);
 
 /**
  * mmapqi_archive_lock_acquire — take the queue's archive lock
- * (<directory>/<queue_name>/archive.lock, created on first use) via flock.
+ * (<directory>/<queue_name>/archive.lock, created 0664 on first use and
+ * opened read-only, so any user who can read it can lock it) via flock.
  * Archiving holds it exclusively; archivable_files holds it shared, so a
  * listing never observes an archive in progress (I6).
  *

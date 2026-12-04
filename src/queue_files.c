@@ -171,7 +171,12 @@ int mmapqi_archive_lock_acquire(
     char path[4096];
     snprintf(path, sizeof(path), "%s/%s/archive.lock", directory, queue_name);
 
-    int fd = open(path, O_RDWR | O_CREAT, 0644);
+    /* Read-only is enough: the lock is only flock'ed, never written, and
+     * flock(2) needs no write access. So every user who can read the file
+     * can take the lock — including a lock file an earlier release created
+     * 0644 under another user. Created 0664 like the other queue files
+     * (filtered by the umask). */
+    int fd = open(path, O_RDONLY | O_CREAT, 0664);
     if (fd < 0)
         return (errno == ENOENT) ? MMAPQ_EINVAL : MMAPQ_EIO;
 

@@ -18,8 +18,12 @@ page uses the same text.
   modify nothing, so a consumer can run as a user with read-only access.
   Queue files are created 0664 and directories 0775, filtered by the
   umask: writers running as different users need a shared group and
-  umask 002. The archive lock file is created 0644, so run all archivers
-  as one user. A missing permission is reported as `MMAPQ_EIO`, a missing
+  umask 002. Archivers and listers open the archive lock file read-only,
+  so they can run as different users too: each needs only read access to
+  it (a lock file an older release created 0644 works as it is). Anyone
+  who can read the queue directory can therefore also take the lock and
+  hold archiving up; the queue directory's own permissions are the
+  boundary. A missing permission is reported as `MMAPQ_EIO`, a missing
   base directory as `MMAPQ_ENOENT` — neither is retried. That includes a
   writer that loses access while it runs: the append that needs the next
   file returns `MMAPQ_EIO` at once, and succeeds once access is restored.

@@ -30,7 +30,7 @@ found three reclamation defects (CAND-35/36/37), all now fixed; see
 | `appender_meta_<id>` | `start_offset` (int64, atomic) | Payload files of this appender wholly below it may be listed. |
 | `appender_meta_<id>` | `archive_offset` (int64, atomic) | The archive line: how far archiving has gone, never lowered. A joining appender with no entry left in the live range walks forward from the join anchor `max(start_offset, archive_offset)` — the line under the protocol's `start_offset ≤ archive_offset` invariant (CAND-54 L(ii); the `start_offset` side preserves the CAND-32 corrupt-state refusal for states outside the invariant). |
 | `appender_meta_<id>` | `commit_intent` (int64, atomic) | CAND-54: a slow-path commit's payload offset, stored before its overtaken pre-check and cleared after the boundary repair (or on refusal/publish failure); cleared at join. The listing's deletion bound per lane is `min(start_offset, live_floor, commit_intent)`. Empty = 0. |
-| `archive.lock` | (no content) | `flock` target: one archive operation at a time per queue. |
+| `archive.lock` | (no content) | `flock` target: one archive operation at a time per queue. Created 0664, opened read-only (`flock` needs no write access), so any user who can read it can take the lock. |
 
 `start_offset` exists because a joining appender must find the end of its
 payload stream without reading headers below `start_index` — those header

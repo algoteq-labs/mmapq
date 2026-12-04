@@ -2423,6 +2423,58 @@ void test_archive_publish_cas_survives_racing_commit_min(void)
 #endif
 }
 
+/* ARCHIVE-LOCK-MODE-01: archive.lock is created 0664 like the other queue
+ * files (it was 0644, so a second user in the shared group could not open
+ * it read-write and archiving failed with MMAPQ_EIO). Fail-first: base
+ * creates 0644. */
+void test_archive_lock_created_0664(void)
+{
+    mode_t old = umask(002);
+    MmapqIndexedAppender *a = tiny_archivable_appender();
+    TEST_ASSERT_EQUAL_INT64(0, mmapq_indexed_appender_append(a, "m0", 2));
+    MmapqIndexedArchiver *arch = tiny_archiver();
+    TEST_ASSERT_EQUAL_INT(0, mmapq_indexed_archiver_archive_up_to_index(arch, 1));
+    umask(old);
+    char lockpath[512];
+    snprintf(lockpath, sizeof(lockpath), "%s/%s/archive.lock", DIR, QUEUE);
+    struct stat st;
+    TEST_ASSERT_EQUAL_INT(0, stat(lockpath, &st));
+    TEST_ASSERT_EQUAL_UINT32(0664, (uint32_t)(st.st_mode & 0777));
+    mmapq_indexed_archiver_close(arch);
+    mmapq_indexed_appender_close(a);
+}
+
+/* ARCHIVE-LOCK-MODE-01: the lock is opened read-only, so read access to an
+ * existing lock file is enough to archive, list and reclaim — the case of a
+ * 0644 lock file created by another user. Simulated with the caller's own
+ * file at 0444 (root bypasses file modes, so the pin needs a non-root user).
+ * Fail-first: base opens it O_RDWR → EACCES → MMAPQ_EIO. */
+void test_archive_lock_read_access_is_enough(void)
+{
+    if (geteuid() == 0)
+        TEST_IGNORE_MESSAGE("root bypasses file modes; run as a non-root user");
+    MmapqIndexedAppender *a = tiny_archivable_appender();
+    TEST_ASSERT_EQUAL_INT64(0, mmapq_indexed_appender_append(a, "m0", 2));
+    TEST_ASSERT_EQUAL_INT64(1, mmapq_indexed_appender_append(a, "m1", 2));
+    char lockpath[512];
+    snprintf(lockpath, sizeof(lockpath), "%s/%s/archive.lock", DIR, QUEUE);
+    int fd = open(lockpath, O_RDONLY | O_CREAT, 0444);
+    TEST_ASSERT_GREATER_OR_EQUAL(0, fd);
+    close(fd);
+    TEST_ASSERT_EQUAL_INT(0, chmod(lockpath, 0444));
+    TEST_ASSERT_EQUAL_INT(-1, open(lockpath, O_RDWR));     /* really read-only */
+
+    MmapqIndexedArchiver *arch = tiny_archiver();
+    TEST_ASSERT_EQUAL_INT(0, mmapq_indexed_archiver_archive_up_to_index(arch, 1));
+    char *paths[8] = {0};
+    int n = mmapq_indexed_archiver_archivable_files(arch, paths, 8);
+    TEST_ASSERT_EQUAL_INT(0, n);
+    TEST_ASSERT_EQUAL_INT(0, mmapq_indexed_archiver_reclaim_files(arch, paths, 0));
+    mmapq_indexed_archiver_close(arch);
+    mmapq_indexed_appender_close(a);
+    chmod(lockpath, 0644);
+}
+
 /* ── CAND-36 pins: reclaim_files (re-list + unlink under archive.lock SH) ── */
 
 static int queue_file_present(const char *name)
@@ -3407,6 +3459,8 @@ int main(void)
     RUN_TEST(test_doc01_rejoin_after_reclaim_recreates_nothing);
     RUN_TEST(test_commit_fast_path_keyed_on_last_appended);
     RUN_TEST(test_archive_lock_excludes_concurrent_archive);
+    RUN_TEST(test_archive_lock_created_0664);
+    RUN_TEST(test_archive_lock_read_access_is_enough);
     RUN_TEST(test_commit_archive_race_stress);
     RUN_TEST(test_commit_racing_archive_lowers_boundary);
     RUN_TEST(test_archiver_live_pass_failure_restores_boundary);
