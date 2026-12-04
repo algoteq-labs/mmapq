@@ -167,7 +167,10 @@ int mmapq_indexed_batch_archiver_start_offset(
  * lane (CAND-35 + CAND-54 — a
  * lane whose commit_batch is in flight is bounded by its stored intent;
  * the pre-CAND-54 deletion wait is retired). Only existing files are
- * included.
+ * included; they are found with one pass over the queue directory, so the
+ * call costs the same at any start_index. The cap scan reads the live
+ * headers up to the tail read at the start of the call, so a producer that
+ * keeps committing cannot keep it running.
  * See doc/design/archiving-design.md.
  *
  * a:         the archiver
@@ -178,7 +181,8 @@ int mmapq_indexed_batch_archiver_start_offset(
  * Returns: number of paths written (may be less than max_paths), or a
  *          negative MMAPQ_* code: MMAPQ_ENOMEM (allocation failure),
  *          MMAPQ_ETIMEDOUT (a live-header read timed out during the cap
- *          scan; nothing listed).
+ *          scan; nothing listed), MMAPQ_EIO (archive.lock could not be
+ *          taken, or the queue directory could not be read).
  */
 int mmapq_indexed_batch_archiver_archivable_files(
     MmapqIndexedBatchArchiver *a,

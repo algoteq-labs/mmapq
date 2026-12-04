@@ -397,6 +397,35 @@ static int case_archive(long k)
     return out;
 }
 
+/* archivable_files lists from one directory pass whose arrays grow with
+ * realloc (the file-index walk from 0 it replaced allocated nothing). A
+ * failed realloc returns MMAPQ_ENOMEM with nothing leaked; a retry lists. */
+static int case_listing(long k)
+{
+    MmapqIndexedQueue *q = new_queue(1 << 20, 1, NULL);
+    MmapqIndexedAppender *a0 = new_appender(q, 0);
+    append1(a0, 'a');
+    append1(a0, 'b');
+    MmapqIndexedArchiver *ar = NULL;
+    if (mmapq_indexed_queue_create_archiver(q, &ar) != 0) exit(93);
+    if (mmapq_indexed_archiver_archive_up_to_index(ar, 1) != 0) exit(94);
+    char *paths[8] = {0};
+    arm_realloc(k);
+    int n = mmapq_indexed_archiver_archivable_files(ar, paths, 8);
+    disarm();
+    int out = AF_OK;
+    if (n < 0) {
+        if (n != MMAPQ_ENOMEM) exit(10);
+        n = mmapq_indexed_archiver_archivable_files(ar, paths, 8);
+        out = AF_ERR;
+    }
+    if (n != 0) exit(12);              /* nothing is wholly below the line */
+    mmapq_indexed_archiver_close(ar);
+    mmapq_indexed_appender_close(a0);
+    mmapq_indexed_queue_close(q);
+    return out;
+}
+
 /* Uncommitted iterator over committed / uncommitted / committed: the range
  * scan grows its array with realloc. Base (CAND-39): SIGSEGV. */
 static int case_uncommitted_ranges(long k)
@@ -625,6 +654,30 @@ static int case_batch_archive(long k)
     return out;
 }
 
+/* The batch archiver's listing: same directory pass, same contract. */
+static int case_batch_listing(long k)
+{
+    MmapqIndexedBatchAppender *a0, *a1;
+    MmapqIndexedBatchQueue *q = batch_two_lanes(1, &a0, &a1);
+    MmapqIndexedBatchArchiver *ar = NULL;
+    if (mmapq_indexed_batch_queue_create_archiver(q, &ar) != 0) exit(93);
+    if (mmapq_indexed_batch_archiver_archive_up_to_index(ar, 1) != 0) exit(94);
+    char *paths[8] = {0};
+    arm_realloc(k);
+    int n = mmapq_indexed_batch_archiver_archivable_files(ar, paths, 8);
+    disarm();
+    int out = AF_OK;
+    if (n < 0) {
+        if (n != MMAPQ_ENOMEM) exit(10);
+        n = mmapq_indexed_batch_archiver_archivable_files(ar, paths, 8);
+        out = AF_ERR;
+    }
+    if (n != 0) exit(12);              /* nothing is wholly below the line */
+    mmapq_indexed_batch_archiver_close(ar);
+    batch_close(q, a0, a1);
+    return out;
+}
+
 /* Uncommitted batches over committed / uncommitted / committed. */
 static int case_batch_uncommitted_ranges(long k)
 {
@@ -695,6 +748,7 @@ void test_afp_appender_create(void)            { sweep("a1", case_appender_creat
 void test_afp_appender_create_nonempty(void)   { sweep("a2", case_appender_create_nonempty, 115); }
 void test_afp_archive(void)                    { sweep("sa", case_archive, 80); }
 void test_afp_uncommitted_ranges(void)         { sweep("ur", case_uncommitted_ranges, 3); }
+void test_afp_listing(void)                    { sweep("ls", case_listing, 3); }
 void test_afp_batch_poll_new_lane(void)        { sweep("bp", case_batch_poll_new_lane, 25); }
 void test_afp_batch_read_new_lane(void)        { sweep("br", case_batch_read_new_lane, 25); }
 void test_afp_batch_poll_meta_init(void)       { sweep("bpi", case_batch_poll_meta_init, 60); }
@@ -702,6 +756,7 @@ void test_afp_batch_read_meta_init(void)       { sweep("bri", case_batch_read_me
 void test_afp_batch_appender_create(void)      { sweep("bc", case_batch_appender_create, 115); }
 void test_afp_batch_archive(void)              { sweep("ba", case_batch_archive, 80); }
 void test_afp_batch_uncommitted_ranges(void)   { sweep("bu", case_batch_uncommitted_ranges, 3); }
+void test_afp_batch_listing(void)              { sweep("bl", case_batch_listing, 3); }
 
 void test_afp_closed_runtime(void)
 {
@@ -731,6 +786,7 @@ int main(void)
     RUN_TEST(test_afp_appender_create_nonempty);
     RUN_TEST(test_afp_archive);
     RUN_TEST(test_afp_uncommitted_ranges);
+    RUN_TEST(test_afp_listing);
     RUN_TEST(test_afp_batch_poll_new_lane);
     RUN_TEST(test_afp_batch_read_new_lane);
     RUN_TEST(test_afp_batch_poll_meta_init);
@@ -738,6 +794,7 @@ int main(void)
     RUN_TEST(test_afp_batch_appender_create);
     RUN_TEST(test_afp_batch_archive);
     RUN_TEST(test_afp_batch_uncommitted_ranges);
+    RUN_TEST(test_afp_batch_listing);
     RUN_TEST(test_afp_closed_runtime);
     return UNITY_END();
 }

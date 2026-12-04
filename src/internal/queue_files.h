@@ -60,6 +60,41 @@ int mmapqi_queue_files_get_payload_file_indices(
     int64_t    *indices,
     int         max_indices);
 
+/* ── Directory scan (listing) ─────────────────────────────────────────────── */
+
+/** A payload file present in the queue directory: payload_<lane>_<index>. */
+typedef struct {
+    uint8_t lane;
+    int64_t index;
+} QueuePayloadFile;
+
+/**
+ * Every header and payload file present in the queue directory, from one
+ * readdir pass. Only canonical names count (`header_<n>`,
+ * `payload_<lane>_<n>`, exactly as the library writes them), so the result
+ * is the set a stat of each candidate name would find, without stat'ing
+ * from file 0 up (the listing used to stat every index from 0, which never
+ * finished at a large legal start_index).
+ *
+ * headers:  ascending.  payloads: ascending by lane, then index.
+ */
+typedef struct {
+    int64_t          *headers;
+    int               n_headers;
+    QueuePayloadFile *payloads;
+    int               n_payloads;
+} QueueFileScan;
+
+/**
+ * Scan <directory>/<queue_name> once and fill @p out (free it with
+ * mmapqi_queue_files_scan_free, also after a failure).
+ * Returns: 0; MMAPQ_ENOMEM; MMAPQ_EIO if the directory cannot be opened or
+ * read (a missing directory scans as empty: 0).
+ */
+int  mmapqi_queue_files_scan(const char *directory, const char *queue_name,
+                             QueueFileScan *out);
+void mmapqi_queue_files_scan_free(QueueFileScan *s);
+
 /* ── Archive lock ─────────────────────────────────────────────────────────── */
 
 /**

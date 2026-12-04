@@ -188,8 +188,11 @@ int mmapq_indexed_archiver_start_offset(
  * see is live, and a lane whose slow-path commit is in flight is bounded
  * by its stored intent — a file such a commit is about to publish into is
  * never listed, with no timing assumption (the pre-CAND-54 deletion wait
- * is retired). Only files that actually exist on disk are included.
- * See doc/design/archiving-design.md.
+ * is retired). Only files that actually exist on disk are included; they
+ * are found with one pass over the queue directory, so the call costs the
+ * same at any start_index. The cap scan reads the live headers up to the
+ * tail read at the start of the call, so a producer that keeps committing
+ * cannot keep it running. See doc/design/archiving-design.md.
  *
  * a:         the archiver
  * paths_out: caller-allocated array of char* to populate; each returned
@@ -199,7 +202,9 @@ int mmapq_indexed_archiver_start_offset(
  * Returns: number of paths written to paths_out (may be less than
  *          max_paths), or a negative MMAPQ_* code: MMAPQ_ENOMEM
  *          (allocation failure), MMAPQ_ETIMEDOUT (a live-header read
- *          timed out during the cap scan; nothing listed).
+ *          timed out during the cap scan; nothing listed), MMAPQ_EIO
+ *          (archive.lock could not be taken, or the queue directory could
+ *          not be read).
  */
 int mmapq_indexed_archiver_archivable_files(
     MmapqIndexedArchiver *a,

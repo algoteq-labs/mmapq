@@ -23,6 +23,8 @@
 #include <pthread.h>
 #include <stdatomic.h>
 #include <sched.h>
+#include <signal.h>
+#include <sys/wait.h>
 
 static const char    *DIR      = "/tmp";
 static const char    *QUEUE    = "mmap_test_batch_arch";
@@ -1736,6 +1738,79 @@ void test_c31_batch_live_pass_stops_at_the_tail(void)
 #endif
 }
 
+/* CAND-29 batch twin: the listing stat'ed every file index from 0; at
+ * start_index 2^40 it never finished. Pin: finishes within 10 s in a child
+ * (its own archiver, NULL runtime), and lists exactly header file 2^28 and
+ * the payload files wholly below the lane's start_offset. */
+static int c29_batch_listing_finishes_within(int seconds)
+{
+    pid_t pid = fork();
+    TEST_ASSERT_TRUE(pid >= 0);
+    if (pid == 0) {
+        MmapqIndexedBatchArchiver *ca = NULL;
+        if (mmapq_indexed_batch_archiver_create(DIR, QUEUE, 4, NULL, &ca) != 0) _exit(3);
+        char *p[64] = {0};
+        int n = mmapq_indexed_batch_archiver_archivable_files(ca, p, 64);
+        _exit(n < 0 ? 2 : 0);
+    }
+    for (int i = 0; i < seconds * 100; i++) {
+        int st = 0;
+        if (waitpid(pid, &st, WNOHANG) == pid)
+            return WIFEXITED(st) && WEXITSTATUS(st) == 0;
+        usleep(10000);
+    }
+    kill(pid, SIGKILL);
+    waitpid(pid, NULL, 0);
+    return 0;
+}
+
+void test_c29_batch_listing_at_start_index_2_pow_40(void)
+{
+    const int64_t S = (int64_t)1 << 40;      /* header file 2^28 starts here */
+    const int64_t HPF = TINY_FILE / HEADER_SIZE;           /* 4096 */
+    char dir_path[512];
+    snprintf(dir_path, sizeof(dir_path), "%s/%s", DIR, QUEUE);
+    mkdir(dir_path, 0775);
+    QueueMeta *m = NULL;
+    TEST_ASSERT_EQUAL_INT(0, mmapqi_queue_meta_open_rw(DIR, QUEUE, S,
+        TINY_REGION, TINY_FILE, /* archivable= */ 1, QUEUE_TYPE_BATCH, &m));
+    mmapqi_queue_meta_close(m);
+    MmapqIndexedBatchAppender *a = NULL;
+    TEST_ASSERT_EQUAL_INT(0, mmapq_indexed_batch_appender_create_with_id(
+        DIR, QUEUE, TINY_REGION, 4, TINY_FILE, TIMEOUT, 0, rt, 0, S, &a));
+    for (int64_t i = S; i < S + HPF + 3; i++)
+        TEST_ASSERT_EQUAL_INT64(i,
+            mmapq_indexed_batch_appender_append_and_commit(a, "uuuuuuuu", 8));
+    MmapqIndexedBatchArchiver *arch = tiny_batch_archiver();
+    TEST_ASSERT_EQUAL_INT(0,
+        mmapq_indexed_batch_archiver_archive_up_to_index(arch, S + HPF + 1));
+
+    TEST_ASSERT_TRUE_MESSAGE(c29_batch_listing_finishes_within(10),
+        "archivable_files did not finish within 10 s at start_index 2^40");
+
+    char *paths[64] = {0};
+    int n = mmapq_indexed_batch_archiver_archivable_files(arch, paths, 64);
+    int64_t so = batch_arch_start_offset(arch, 0);
+    int want = 1;
+    char name[64];
+    snprintf(name, sizeof(name), "/header_%ld", (long)(S / HPF));
+    TEST_ASSERT_TRUE(batch_list_contains(paths, n, name));
+    for (int64_t fi = 0; fi < so / TINY_FILE; fi++) {
+        char path[512];
+        struct stat st;
+        snprintf(path, sizeof(path), "%s/%s/payload_0_%ld", DIR, QUEUE, (long)fi);
+        if (stat(path, &st) != 0) continue;
+        snprintf(name, sizeof(name), "/payload_0_%ld", (long)fi);
+        TEST_ASSERT_TRUE(batch_list_contains(paths, n, name));
+        want++;
+    }
+    TEST_ASSERT_EQUAL_INT(3, want);          /* payload_0_0 and _1 are full */
+    TEST_ASSERT_EQUAL_INT(want, n);
+    batch_free_paths(paths, n);
+    mmapq_indexed_batch_archiver_close(arch);
+    mmapq_indexed_batch_appender_close(a);
+}
+
 /* CAND-31 twin in the batch listing: the archivable_files scan stops at
  * the tail read after the intent loads, even while the hook commits one
  * more batch on every scan step. */
@@ -1827,5 +1902,6 @@ int main(void)
     RUN_TEST(test_c60_batch_archivable_checked_sticky_is_stable);
     RUN_TEST(test_c31_batch_live_pass_stops_at_the_tail);
     RUN_TEST(test_c31_batch_listing_scan_stops_at_the_tail);
+    RUN_TEST(test_c29_batch_listing_at_start_index_2_pow_40);
     return UNITY_END();
 }

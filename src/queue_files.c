@@ -80,6 +80,86 @@ int mmapqi_queue_files_get_payload_file_indices(
     return count;
 }
 
+/* ── Directory scan (listing) ─────────────────────────────────────────────── */
+
+static int cmp_payload_file(const void *a, const void *b)
+{
+    const QueuePayloadFile *x = a, *y = b;
+    if (x->lane != y->lane) return (x->lane > y->lane) - (x->lane < y->lane);
+    return (x->index > y->index) - (x->index < y->index);
+}
+
+/* Append v to a growing array; 0 or MMAPQ_ENOMEM. */
+static int grow_push(void **arr, int *n, int *cap, size_t elem, const void *v)
+{
+    if (*n == *cap) {
+        int ncap = *cap ? *cap * 2 : 64;
+        void *na = realloc(*arr, (size_t)ncap * elem);
+        if (na == NULL) return MMAPQ_ENOMEM;
+        *arr = na;
+        *cap = ncap;
+    }
+    memcpy((char *)*arr + (size_t)*n * elem, v, elem);
+    (*n)++;
+    return 0;
+}
+
+void mmapqi_queue_files_scan_free(QueueFileScan *s)
+{
+    if (s == NULL) return;
+    free(s->headers);
+    free(s->payloads);
+    memset(s, 0, sizeof *s);
+}
+
+int mmapqi_queue_files_scan(const char *directory, const char *queue_name,
+                            QueueFileScan *out)
+{
+    memset(out, 0, sizeof *out);
+    char dir_path[4096];
+    snprintf(dir_path, sizeof(dir_path), "%s/%s", directory, queue_name);
+
+    DIR *d = opendir(dir_path);
+    if (d == NULL) return errno == ENOENT ? 0 : MMAPQ_EIO;
+
+    int hcap = 0, pcap = 0, rc = 0;
+    struct dirent *entry;
+    errno = 0;
+    while ((entry = readdir(d)) != NULL) {
+        char canon[64];
+        long n;
+        unsigned int id;
+        if (sscanf(entry->d_name, "header_%ld", &n) == 1 && n >= 0) {
+            snprintf(canon, sizeof(canon), "header_%ld", n);
+            if (strcmp(canon, entry->d_name) != 0) continue;
+            int64_t v = (int64_t)n;
+            rc = grow_push((void **)&out->headers, &out->n_headers, &hcap,
+                           sizeof v, &v);
+        } else if (sscanf(entry->d_name, "payload_%u_%ld", &id, &n) == 2
+                   && id < 256 && n >= 0) {
+            snprintf(canon, sizeof(canon), "payload_%u_%ld", id, n);
+            if (strcmp(canon, entry->d_name) != 0) continue;
+            QueuePayloadFile v = { (uint8_t)id, (int64_t)n };
+            rc = grow_push((void **)&out->payloads, &out->n_payloads, &pcap,
+                           sizeof v, &v);
+        }
+        if (rc != 0) break;
+        errno = 0;
+    }
+    if (rc == 0 && errno != 0) rc = MMAPQ_EIO;   /* readdir failed */
+    closedir(d);
+    if (rc != 0) {
+        mmapqi_queue_files_scan_free(out);
+        return rc;
+    }
+    if (out->n_headers > 1)
+        qsort(out->headers, (size_t)out->n_headers, sizeof(int64_t), cmp_i64);
+    if (out->n_payloads > 1)
+        qsort(out->payloads, (size_t)out->n_payloads, sizeof(QueuePayloadFile),
+              cmp_payload_file);
+    return 0;
+}
+
 /* ── Archive lock ─────────────────────────────────────────────────────────── */
 
 int mmapqi_archive_lock_acquire(

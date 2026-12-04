@@ -634,23 +634,31 @@ static int archivable_files_locked(
             live_floor[aid] = pos;
     }
 
+    /* The files present, from one directory pass (CAND-29; see
+     * indexed_archiver.c). Before any strdup: a scan failure has no
+     * partial listing to free. */
+    QueueFileScan fs;
+    int src = mmapqi_queue_files_scan(a->directory, a->queue_name, &fs);
+    if (src != 0) return src;
+
     /* Fully covered header files: contiguous index range per header file —
      * holds because max_file_size is a multiple of the header block
      * (CAND-38 geometry rule). */
     int64_t full_header_files = (start - 1) / headers_in_file;
-    for (int64_t i = 0; i < full_header_files && count < max_paths; i++) {
+    for (int j = 0; j < fs.n_headers && count < max_paths; j++) {
+        int64_t i = fs.headers[j];
+        if (i >= full_header_files) break;          /* ascending */
         char path[4096];
         snprintf(path, sizeof(path), "%s/%s/header_%ld",
                  a->directory, a->queue_name, (long)i);
         /* Caller must free each returned string */
-        if (mmapqi_queue_file_exists(path)) {
-            paths_out[count] = strdup(path);
-            if (paths_out[count] == NULL) {
-                for (int j = 0; j < count; j++) free(paths_out[j]);
-                return MMAPQ_ENOMEM;
-            }
-            count++;
+        paths_out[count] = strdup(path);
+        if (paths_out[count] == NULL) {
+            for (int jj = 0; jj < count; jj++) free(paths_out[jj]);
+            mmapqi_queue_files_scan_free(&fs);
+            return MMAPQ_ENOMEM;
         }
+        count++;
     }
 
     /* Fully covered payload files per appender: byte range below the
@@ -666,21 +674,24 @@ static int archivable_files_locked(
         if (lane_intent[k] != 0 && lane_intent[k] < start_off)
             start_off = lane_intent[k];
         int64_t full_payload = start_off / max_file_size;
-        for (int64_t fi = 0; fi < full_payload && count < max_paths; fi++) {
+        for (int j = 0; j < fs.n_payloads && count < max_paths; j++) {
+            if (fs.payloads[j].lane != lane_ids[k]) continue;
+            int64_t fi = fs.payloads[j].index;
+            if (fi >= full_payload) continue;
             char path[4096];
             snprintf(path, sizeof(path), "%s/%s/payload_%u_%ld",
                      a->directory, a->queue_name, (unsigned)lane_ids[k], (long)fi);
-            if (mmapqi_queue_file_exists(path)) {
-                paths_out[count] = strdup(path);
-                if (paths_out[count] == NULL) {
-                    for (int j = 0; j < count; j++) free(paths_out[j]);
-                    return MMAPQ_ENOMEM;
-                }
-                count++;
+            paths_out[count] = strdup(path);
+            if (paths_out[count] == NULL) {
+                for (int jj = 0; jj < count; jj++) free(paths_out[jj]);
+                mmapqi_queue_files_scan_free(&fs);
+                return MMAPQ_ENOMEM;
             }
+            count++;
         }
     }
 
+    mmapqi_queue_files_scan_free(&fs);
     return count;
 }
 
