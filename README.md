@@ -52,12 +52,12 @@ production" is *re-run it*. The
 
 The file format derives from Algoteq's Java implementation (an evolved
 derivative of [tools4j/mmap](https://github.com/tools4j/mmap); not
-compatible with upstream tools4j). In 0.2.0, C, Rust and Python do not
-share queues with Java: Java-written queues are refused at open; Java
+compatible with upstream tools4j). From 0.2.0 on, C, Rust and Python do
+not share queues with Java: Java-written queues are refused at open; Java
 support is planned at schema 2 under the same
-[protocol contract](doc/reference/wire-format.md). 0.2.0 writes schema 2
-and refuses 0.1.0 files at open — migrate by export/import
-([release notes](doc/RELEASE-NOTES-0.2.0.md)).
+[protocol contract](doc/reference/wire-format.md). Since 0.2.0 the library
+writes schema 2 and refuses 0.1.0 files at open — migrate by export/import
+([0.2.0 release notes](doc/RELEASE-NOTES-0.2.0.md)).
 
 ## When to use it — and when not to
 
