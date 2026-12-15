@@ -11,6 +11,7 @@
 #include <unistd.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <sys/file.h>
 #include <errno.h>
 #include <stdatomic.h>
 
@@ -43,6 +44,68 @@ static int64_t rw_file_length(SingleFileRwImpl *impl)
     return st.st_size;
 }
 
+#ifdef MMAPQ_TEST_HOOKS
+/* Test hooks (internal/test_hooks.h). rw_extend_pre runs after the length
+ * check and before the extension, so a test can hold one extender there
+ * while another extends the same file. rw_extend_force_fallback makes the
+ * extension take the no-fallocate path, which a Linux filesystem that has
+ * fallocate would otherwise never run. */
+static void (*_Atomic rw_extend_pre_hook)(const char *path, int64_t current, int64_t min_length);
+static _Atomic int rw_extend_force_fallback;
+void mmapq_test_hook_set_rw_extend_pre(void (*fn)(const char *path, int64_t current, int64_t min_length))
+{
+    atomic_store(&rw_extend_pre_hook, fn);
+}
+void mmapq_test_hook_set_rw_extend_force_fallback(int on)
+{
+    atomic_store(&rw_extend_force_fallback, on ? 1 : 0);
+}
+#endif
+
+/* The no-fallocate path: flock(LOCK_EX), read the length again under the
+ * lock, ftruncate only if the file is still shorter than min_length, unlock.
+ * Every mapper opens its own descriptor (rw_init), so the lock excludes other
+ * threads and processes growing the same file this way. An interrupted flock
+ * is retried; any other lock failure is an error, never a reason to grow the
+ * file without the lock. Returns 1, or 0 with errno set. */
+static int rw_extend_locked(SingleFileRwImpl *impl, int64_t min_length)
+{
+    while (flock(impl->fd, LOCK_EX) != 0) {
+        if (errno != EINTR) return 0;
+    }
+    int ok = 1, err = 0;
+    struct stat st;
+    if (fstat(impl->fd, &st) != 0) { ok = 0; err = errno; }
+    else if ((int64_t)st.st_size < min_length &&
+             ftruncate(impl->fd, (off_t)min_length) != 0) { ok = 0; err = errno; }
+    flock(impl->fd, LOCK_UN);
+    if (!ok) { errno = err; return 0; }
+    return 1;
+}
+
+/* Grow the file to at least min_length. INVARIANT: while a queue file is in
+ * use its length only grows — no extension may cut it back below a region
+ * that any mapper, in any process, has mapped.
+ *
+ * Queue files start at length 0 and grow one region at a time, and a header
+ * file is grown by every appender of the queue — several mappers, each with
+ * its own descriptor. Until 0.2.2 the growth was fstat, then
+ * ftruncate(min_length), with no lock: two mappers that read the same old
+ * length could extend in either order, and when the shorter ftruncate came
+ * last it cut the file back. A write into the cut range (the pre-touch below,
+ * or an append) raised SIGBUS; if the range was grown again first, it came
+ * back as zeros — free header slots — and the entries committed there were
+ * lost without an error, their indices taken again by later appends.
+ *
+ * fallocate (mode 0) only ever raises the length: past the end of the file it
+ * extends it to offset + len, inside the file it changes no length. So an
+ * extension cannot undo another mapper's. ENOSPC and every other failure go
+ * back to the caller. Only EOPNOTSUPP / ENOSYS (a filesystem or kernel
+ * without fallocate) take the locked path above. Whether fallocate works is a
+ * property of the filesystem, so every mapper of one file takes the same
+ * path. A process running an older mmapq (unlocked ftruncate) on the same
+ * live queue can still cut a file back: do not mix versions on a queue that
+ * is being written. */
 static int rw_extend_file_length(SingleFileRwImpl *impl, int64_t min_length)
 {
     MMAP_ASSERT(min_length <= impl->max_size,
@@ -54,7 +117,22 @@ static int rw_extend_file_length(SingleFileRwImpl *impl, int64_t min_length)
         return 1;
     }
 
-    if (ftruncate(impl->fd, (off_t)min_length) != 0) {
+#ifdef MMAPQ_TEST_HOOKS
+    void (*pre)(const char *, int64_t, int64_t) = atomic_load(&rw_extend_pre_hook);
+    if (pre != NULL) pre(impl->file_path, current, min_length);
+    int forced = atomic_load(&rw_extend_force_fallback);
+#else
+    const int forced = 0;
+#endif
+
+    int need_fallback = forced;
+    if (!forced &&
+        fallocate(impl->fd, 0, (off_t)current, (off_t)(min_length - current)) != 0) {
+        int err = errno;
+        if (err != EOPNOTSUPP && err != ENOSYS) { errno = err; return 0; }
+        need_fallback = 1;
+    }
+    if (need_fallback && !rw_extend_locked(impl, min_length)) {
         return 0;
     }
     impl->length_cache = min_length;
@@ -231,7 +309,7 @@ static uintptr_t rw_map(FileMapper *self, int64_t position, int32_t length)
         int64_t old_length = rw_file_length(impl);
         if (old_length < min_length) {
             if (!rw_extend_file_length(impl, min_length)) {
-                return rw_fail(errno);   /* ftruncate's errno: nothing runs after it */
+                return rw_fail(errno);   /* the extension's errno: nothing runs after it */
             }
             extended_bytes = (int32_t)(min_length - old_length);
         } else {

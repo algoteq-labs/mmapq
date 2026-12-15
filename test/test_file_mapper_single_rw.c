@@ -6,6 +6,10 @@
 #include <unistd.h>
 #include <sys/stat.h>
 #include <stdint.h>
+#include <pthread.h>
+#include <stdatomic.h>
+#include <time.h>
+#include "internal/test_hooks.h"
 
 static const char   *TEST_FILE   = "/tmp/mmap_test_rw.dat";
 static const int32_t REGION_SIZE = 4096;
@@ -130,6 +134,107 @@ void test_rw_close_is_idempotent(void)
     file_mapper_close(fm);  /* should not crash */
 }
 
+/* ── Two mappers growing one file (shrink race) ─────────────────────────── */
+
+#ifdef MMAPQ_TEST_HOOKS
+/* A header file is grown by every appender of the queue, each through its own
+ * mapper. Mapper A finds the empty file shorter than one region and is held
+ * (by the hook) before it extends; mapper B then extends the same file to two
+ * regions and maps the second. When A goes on, its extension to one region
+ * must not cut the file back below B's mapping: with fstat + ftruncate it
+ * did, and B's next write there was SIGBUS. The test checks the length before
+ * B writes, so the old code fails here instead of dying. It runs twice: with
+ * fallocate, and with the no-fallocate path forced (flock, fstat again,
+ * ftruncate only if still short), which a filesystem with fallocate would
+ * otherwise never exercise. */
+#define GROW_FILE   "/tmp/mmap_test_rw_grow.dat"
+#define GROW_REGION 65536
+
+static _Atomic int grow_a_held;      /* A is inside the hook */
+static _Atomic int grow_b_done;      /* B has extended and mapped */
+
+static void grow_hold_short_extender(const char *path, int64_t current, int64_t min_length)
+{
+    (void)path; (void)current;
+    if (min_length != GROW_REGION) return;               /* only A (one region) is held */
+    atomic_store(&grow_a_held, 1);
+    for (int i = 0; i < 5000 && !atomic_load(&grow_b_done); i++) {
+        struct timespec ts = {0, 1000000};                /* 1 ms, at most 5 s */
+        nanosleep(&ts, NULL);
+    }
+}
+
+static void *grow_map_first_region(void *arg)
+{
+    FileMapper *m = (FileMapper *)arg;
+    return (void *)file_mapper_map(m, 0, GROW_REGION);
+}
+
+static void grow_two_mappers(int force_fallback)
+{
+    unlink(GROW_FILE);
+    int fd = open(GROW_FILE, O_RDWR | O_CREAT | O_EXCL, 0644);   /* as the frontier create: length 0 */
+    TEST_ASSERT_TRUE(fd >= 0);
+    close(fd);
+
+    FileMapper *a = NULL, *b = NULL;
+    TEST_ASSERT_EQUAL_INT(0, mmapqi_file_mapper_single_rw_create(
+        GROW_FILE, 16 * GROW_REGION, mmapqi_file_init_none, NULL, 1, &a));
+    TEST_ASSERT_EQUAL_INT(0, mmapqi_file_mapper_single_rw_create(
+        GROW_FILE, 16 * GROW_REGION, mmapqi_file_init_none, NULL, 1, &b));
+
+    atomic_store(&grow_a_held, 0);
+    atomic_store(&grow_b_done, 0);
+    mmapq_test_hook_set_rw_extend_force_fallback(force_fallback);
+    mmapq_test_hook_set_rw_extend_pre(grow_hold_short_extender);
+
+    pthread_t ta;
+    TEST_ASSERT_EQUAL_INT(0, pthread_create(&ta, NULL, grow_map_first_region, a));
+    for (int i = 0; i < 5000 && !atomic_load(&grow_a_held); i++) {
+        struct timespec ts = {0, 1000000};
+        nanosleep(&ts, NULL);
+    }
+    TEST_ASSERT_TRUE_MESSAGE(atomic_load(&grow_a_held), "mapper A never reached the extension");
+
+    uintptr_t b_addr = file_mapper_map(b, GROW_REGION, GROW_REGION);   /* B: grows to two regions */
+    TEST_ASSERT_TRUE(b_addr != FILE_MAPPER_NULL_ADDRESS && b_addr != FILE_MAPPER_IO_ERROR
+                     && b_addr != FILE_MAPPER_FILE_NOT_FOUND);
+    atomic_store(&grow_b_done, 1);
+
+    void *a_ret = NULL;
+    TEST_ASSERT_EQUAL_INT(0, pthread_join(ta, &a_ret));
+    mmapq_test_hook_set_rw_extend_pre(NULL);
+    mmapq_test_hook_set_rw_extend_force_fallback(0);
+    uintptr_t a_addr = (uintptr_t)a_ret;
+    TEST_ASSERT_TRUE(a_addr != FILE_MAPPER_NULL_ADDRESS && a_addr != FILE_MAPPER_IO_ERROR
+                     && a_addr != FILE_MAPPER_FILE_NOT_FOUND);
+
+    struct stat st;
+    TEST_ASSERT_EQUAL_INT(0, stat(GROW_FILE, &st));
+    TEST_ASSERT_EQUAL_INT64_MESSAGE(2 * GROW_REGION, (int64_t)st.st_size,
+        "the file was cut back below a region another mapper had mapped");
+
+    ((volatile char *)b_addr)[GROW_REGION - 1] = 7;      /* safe only if the length held */
+    ((volatile char *)a_addr)[GROW_REGION - 1] = 5;
+
+    file_mapper_unmap(a, a_addr, 0, GROW_REGION);
+    file_mapper_unmap(b, b_addr, GROW_REGION, GROW_REGION);
+    file_mapper_close(a); mmapqi_file_mapper_destroy(a);
+    file_mapper_close(b); mmapqi_file_mapper_destroy(b);
+    unlink(GROW_FILE);
+}
+
+void test_rw_concurrent_growth_never_shrinks(void)
+{
+    grow_two_mappers(0);
+}
+
+void test_rw_concurrent_growth_never_shrinks_without_fallocate(void)
+{
+    grow_two_mappers(1);
+}
+#endif
+
 /* ── main ────────────────────────────────────────────────────────────────── */
 
 int main(void)
@@ -141,5 +246,9 @@ int main(void)
     RUN_TEST(test_rw_map_extends_file_on_demand);
     RUN_TEST(test_rw_map_sequential_regions);
     RUN_TEST(test_rw_close_is_idempotent);
+#ifdef MMAPQ_TEST_HOOKS
+    RUN_TEST(test_rw_concurrent_growth_never_shrinks);
+    RUN_TEST(test_rw_concurrent_growth_never_shrinks_without_fallocate);
+#endif
     return UNITY_END();
 }
