@@ -143,6 +143,34 @@ nanoseconds before each message to break the pattern, and the summary lists
 each run so two modes are visible. `bash scripts/multi_writer_bench.sh --help`
 lists every option.
 
+`--mode rate` measures the other common shape: several producers appending at
+a set rate and one consumer reading everything. Each producer follows a send
+schedule given as a profile; the consumer measures every message's latency
+from the time it was *scheduled* to be sent, so a producer that cannot keep up
+shows as higher latency rather than as a quieter run. The report also gives
+each producer's send lag (how late it actually sent), which tells a saturated
+run from a slow queue.
+
+```bash
+# two producers on cores 5 and 7, the consumer on 9, the mappers on core 0
+bash scripts/multi_writer_bench.sh --mode rate --ns 2 --cpus 5,7,9 --mapper-cpu 0 \
+    --profile constant:rate=1M --profile poisson:rate=1M \
+    --profile burst:rate=1M,size=32 --profile ramp:from=100k,to=4M,over=20s
+```
+
+| Profile | Send times (per producer) |
+|---|---|
+| `constant:rate=R` | evenly spaced, `1/R` apart |
+| `poisson:rate=R[,seed=S]` | random gaps averaging `1/R` |
+| `burst:rate=R,size=K` | `K` messages back to back, then a gap that keeps the average at `R` |
+| `ramp:from=R1,to=R2,over=T[,steps=K]` | `K` equal steps (default 10) from `R1` to `R2` over `T`, reported per step |
+
+Rates are messages per second per producer and take `k`, `M` or `G`;
+durations take `ns`, `us`, `ms` or `s`. A producer waits for each scheduled
+time by spinning, never by sleeping, so give every producer and the consumer
+a core of its own: with fewer cores than busy processes the results measure
+the scheduler, and the script warns about it.
+
 ## System configuration for best results
 
 Core isolation and thread placement are the baseline for the figures above.
