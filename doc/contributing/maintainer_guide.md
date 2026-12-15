@@ -272,3 +272,13 @@ per repo:
   Python manifest reads it statically.
 
 `CMakeLists.txt` `VERSION` has no suffix and follows the same triple.
+
+The package READMEs are what crates.io, docs.rs and PyPI render, so their
+links into the three repositories must not move after a release. The same
+bump commit runs `scripts/pin_readme_links.sh` from the workspace root:
+`bash mmapq/scripts/pin_readme_links.sh vX.Y.Z` in the release (freeze)
+commit, and `bash mmapq/scripts/pin_readme_links.sh main` in the first dev
+bump after it. Never edit those links by hand. `check_published_urls.sh`
+refuses a README whose links do not match the versions: a dev version
+(`-dev`, `.dev0`) requires `main`, a release version requires exactly its
+own tag, and the three version strings must agree.

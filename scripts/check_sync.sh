@@ -298,6 +298,7 @@ run_cross presence_fresh
 
 # Verify submodule URLs are relative and published files carry no internal host
 run_cross bash mmapq/scripts/check_published_urls.sh
+run_cross bash mmapq/scripts/check_published_urls.sh --self-test
 
 # Verify binding symbols are declared in public headers
 run_cross bash mmapq/scripts/check_binding_symbols.sh
