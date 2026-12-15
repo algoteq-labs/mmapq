@@ -76,7 +76,7 @@ To reproduce the **~280ns median round-trip** latencies, the following optimizat
 The `region_accessor_wrap` fast-path (address range check) and `header_read` logic are implemented as `static inline` in their respective headers. This eliminates the stack-frame and branching overhead of 3+ function calls per message, saving ~40ns per round trip.
 
 ### Atomic Background Pre-Touch
-The `rw_pretouch` function uses an atomic CAS (`0 -> 0`) on every new page boundary. This forces a hardware **Read-For-Ownership (RFO)** and marks the page as **Dirty** in the background. This ensures the background `MmapqRuntime` thread takes the "Dirty Bit" penalty so the hot IPC loop never stalls at 4KB boundaries.
+The `rw_pretouch` function uses an atomic CAS (`0 -> 0`) on every new page boundary. This forces a hardware **Read-For-Ownership (RFO)** and marks the page as **Dirty** in the background. This ensures the background `MmapqRuntime` thread takes the "Dirty Bit" penalty so the hot IPC loop never stalls at 4KB boundaries. Measured (2026-12): removing the pre-touch raised round-trip P99 by about 300–470 ns in every mode, synchronous included; moving the CAS to the page's last word changed nothing, so its value is the page marking (accessed/dirty bits), not owning the page's first line.
 
 ### Hardware Prefetch Stride
 The `MmapqIndexedPoller` uses `__builtin_prefetch` to warm the next logical header. Because of the Vertical Walk, the stride must be **512 bytes**, not 64. Prefetching 512 bytes ahead ensures the L1/L2 cache is ready before the index increments.
@@ -89,7 +89,8 @@ To achieve deterministic sub-300ns performance on Linux:
 *   **Core Isolation**: Use the `5, 7, 9` pattern. Pin the client loop to core 5, the server loop to core 7, and the background `MmapqRuntime` mapper to core 9.
 *   **External Process Rule**: When running client and server in separate processes, **never** pin multiple mappers to the same isolated core. If cores are scarce, it is better to let the mappers float on the OS housekeeping cores than to oversubscribe an isolated core, which triggers disruptive Inter-Processor Interrupt (IPI) noise.
 *   **Async core requirement**: the async `MmapqRuntime` mapper needs a core it can occupy. On a 1-vCPU or oversubscribed host the caller must `sched_yield()` in any wait-for-mapper loop, or the waiter busy-spins the mapper thread out of its scheduler timeslice and the mapping appears to hang (see 13a in `region_async.c` and the region-ring deregistration path). This is why `async` is not a free default (the sync-vs-async mapping shape decision, 2026-08-12 — git history).
-*   **Huge Pages**: Transparent Huge Pages (THP) should be enabled. The library calls `huge_pages_hint` (MADV_HUGEPAGE) on data segments to reduce TLB pressure.
+*   **Huge Pages**: on a default system queue files get 4 KB pages. `huge_pages_hint` (MADV_HUGEPAGE) is issued after `mmap(MAP_POPULATE)` has already populated the mapping, and tmpfs follows its own `huge=` mount option (default `never`), so the hint has no effect today. A tmpfs mounted `huge=always` does give 2 MB pages; [chapter 10 of the guide](../guide/10-system-tuning.md) has what that measured. Any change to the call order must keep population on the mapper thread, before the region is published (Anti-Pattern C).
+*   **Frequency, idle and tick settings**: turbo, the uncore clock, idle states and `nohz_full` change the tail far more than the settings above; see [chapter 10 of the guide](../guide/10-system-tuning.md) for measured effects and costs.
 *   **VDSO Timing**: Use `CLOCK_MONOTONIC`. Bypassing the VDSO path can add ~50-100ns of overhead per clock read.
 
 ---

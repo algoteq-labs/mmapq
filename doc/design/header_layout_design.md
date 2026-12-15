@@ -158,17 +158,34 @@ throughput      2,407,897/s   2,335,630/s          +3.1%
 
 `sectorSize = 64` wins decisively and consistently — not a single
 percentile favours `sectorSize = 8` across either individual runs or the
-medians. The advantage is modest at the median (−1.4%) but becomes large
-in the p95 and p99.99 range, exactly where cache and TLB pressure from
-the smaller, more cramped 512-byte block size in the `sectorSize = 8`
-configuration begins to show. This is consistent with the explanation in
-the bullet points below: prefetcher isolation and concurrency headroom
-both degrade gracefully at `sectorSize = 64` and are more easily disrupted
-at `sectorSize = 8`, and that disruption manifests precisely as the wider
-spread between p90 and p99.99 visible in the sectorSize=8 column above.
+medians.
 
-The larger sector size has two compounding benefits beyond the raw
-cache-line separation:
+Later measurements (single-writer cross-core ping-pong, Intel i7-11800H)
+kept this result against a dozen other layouts, including several that keep
+each block within one 4 KB page, and narrowed down where it comes from:
+
+- **It is a tail effect.** Median and throughput are the same within about
+  2 %; P99 is about 80–100 ns lower and P99.99 several microseconds lower.
+- **P99:** the advantage disappeared when the L2 adjacent-line hardware
+  prefetcher was switched off (the other layouts improved by about 55 ns,
+  this one got about 30 ns slower, and they met), and, in
+  an instrumented benchmark, when turbo was off and the uncore clock pinned.
+- **P99.99:** the far tail consists of rare stalls of a few microseconds that
+  every layout suffers equally often; with `sectorSize = 64` they are less
+  often stretched to two or three times their length. The stalls almost
+  disappear when the uncore clock is held at one speed.
+- **Not prefetcher isolation.** An earlier version of this section explained
+  the advantage by sectors lying further apart than any prefetch reaches.
+  That does not hold: layouts with the same 512-byte distance between
+  sectors do not get the benefit.
+
+The mechanism is not established. The choice of 64 rests on measurement on
+default-configured hardware; whether the advantage carries to other CPUs,
+especially other vendors, is not known. [Chapter 10 of the
+guide](../guide/10-system-tuning.md) covers the system settings involved.
+
+Independently of the measurements, the larger sector size gives headroom
+for concurrency:
 
 - **Headroom for concurrency.** With `sectorSize = 8`, only 8 appenders
   can be active before a ninth one starts sharing a sector with the
@@ -181,17 +198,6 @@ cache-line separation:
   is a generous margin above what's typically needed while still being
   far short of the full 256 ID space).
 
-- **Prefetcher isolation.** Modern CPU hardware prefetchers speculatively
-  load cache lines adjacent to a recently accessed one. With
-  `sectorSize = 8` (sectors one cache line apart), a prefetch triggered
-  by reading one appender's header can pull in the *next* appender's
-  cache line speculatively. With `sectorSize = 64` (sectors eight cache
-  lines apart), the gap is far wider than any realistic prefetch depth,
-  so this speculative interference cannot occur.
-
-These effects combine to produce the measured advantage at the upper
-percentiles, where cache and prefetcher behaviour dominate over raw
-instruction count.
 
 ---
 
@@ -203,10 +209,9 @@ difference in how much header-file space a fully-populated block of
 indices occupies on disk and in the TLB/cache working set. This is a
 real, deliberate tradeoff, not an oversight: the queue is trading header
 file density for cache/prefetcher isolation margin, and the measured
-benchmarks confirm this trade pays off on target hardware, particularly
-once transparent huge pages are enabled (which absorbs the larger
-footprint's TLB cost almost entirely, since a 2 MB huge page comfortably
-contains many blocks regardless of `sectorSize`).
+benchmarks confirm this trade pays off on the reference hardware. Queue
+files use 4 KB pages there (see chapter 10 of the guide); with the queue
+directory on 2 MB pages the layout's advantage was unchanged.
 
 If header file size becomes a binding constraint in a future deployment
 (e.g. very memory-constrained embedded targets without huge page support),
