@@ -114,15 +114,12 @@ void mmapq_test_hook_set_appender_walk_result(int site, int32_t rc);
 int  mmapq_test_hook_appender_walk_fired(void);
 void mmapq_test_hook_set_meta_ro_pre_open(void (*fn)(const char *path));
 /* rw_extend_pre: invoked in the read-write file mapper's extension
- * (file_mapper_single_rw.c), after it found the file shorter than
- * min_length and before it extends it, with the file's path, the length it
- * read and min_length. Lets a test hold one extender there while another
- * mapper of the same file extends it further. NULL disarms. */
+ * (file_mapper_single_rw.c), after its unlocked check found the file shorter
+ * than min_length and before it takes the lock to extend it, with the file's
+ * path, the length it read and min_length. Lets a test hold one extender
+ * there while another mapper of the same file extends it further. NULL
+ * disarms. */
 void mmapq_test_hook_set_rw_extend_pre(void (*fn)(const char *path, int64_t current, int64_t min_length));
-/* rw_extend_force_fallback: 1 makes that extension take its no-fallocate
- * path (flock, fstat again, ftruncate if still short) as on a filesystem
- * without fallocate; 0 restores fallocate. */
-void mmapq_test_hook_set_rw_extend_force_fallback(int on);
 
 /* CAND-58 walk pins (audit/CAND-58-spec.md v2.2 §6). The four setters
  * install process-global callbacks (NULL disarms); the counter getter backs

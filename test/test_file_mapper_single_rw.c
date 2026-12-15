@@ -139,19 +139,21 @@ void test_rw_close_is_idempotent(void)
 #ifdef MMAPQ_TEST_HOOKS
 /* A header file is grown by every appender of the queue, each through its own
  * mapper. Mapper A finds the empty file shorter than one region and is held
- * (by the hook) before it extends; mapper B then extends the same file to two
- * regions and maps the second. When A goes on, its extension to one region
- * must not cut the file back below B's mapping: with fstat + ftruncate it
- * did, and B's next write there was SIGBUS. The test checks the length before
- * B writes, so the old code fails here instead of dying. It runs twice: with
- * fallocate, and with the no-fallocate path forced (flock, fstat again,
- * ftruncate only if still short), which a filesystem with fallocate would
- * otherwise never exercise. */
-#define GROW_FILE   "/tmp/mmap_test_rw_grow.dat"
-#define GROW_REGION 65536
+ * (by the hook, after its unlocked length check) before it extends; mapper B
+ * then extends the same file to two regions, maps the second and writes a
+ * sentinel at its last byte. When A goes on, its extension to one region must
+ * not cut the file back: with an unlocked fstat + ftruncate it did, and so did
+ * a locked ftruncate that trusted the length read before the lock. B's next
+ * write there was SIGBUS; the sentinel, written before the cut, was lost. The
+ * test checks the length and reads the sentinel back with pread (not through
+ * the mapping) before anything touches the mapped pages again, so the old
+ * code fails an assertion instead of dying. */
+#define GROW_FILE     "/tmp/mmap_test_rw_grow.dat"
+#define GROW_REGION   65536
+#define GROW_SENTINEL 0x5A
 
 static _Atomic int grow_a_held;      /* A is inside the hook */
-static _Atomic int grow_b_done;      /* B has extended and mapped */
+static _Atomic int grow_b_done;      /* B has extended, mapped and written */
 
 static void grow_hold_short_extender(const char *path, int64_t current, int64_t min_length)
 {
@@ -170,7 +172,7 @@ static void *grow_map_first_region(void *arg)
     return (void *)file_mapper_map(m, 0, GROW_REGION);
 }
 
-static void grow_two_mappers(int force_fallback)
+void test_rw_concurrent_growth_never_shrinks(void)
 {
     unlink(GROW_FILE);
     int fd = open(GROW_FILE, O_RDWR | O_CREAT | O_EXCL, 0644);   /* as the frontier create: length 0 */
@@ -185,7 +187,6 @@ static void grow_two_mappers(int force_fallback)
 
     atomic_store(&grow_a_held, 0);
     atomic_store(&grow_b_done, 0);
-    mmapq_test_hook_set_rw_extend_force_fallback(force_fallback);
     mmapq_test_hook_set_rw_extend_pre(grow_hold_short_extender);
 
     pthread_t ta;
@@ -199,12 +200,12 @@ static void grow_two_mappers(int force_fallback)
     uintptr_t b_addr = file_mapper_map(b, GROW_REGION, GROW_REGION);   /* B: grows to two regions */
     TEST_ASSERT_TRUE(b_addr != FILE_MAPPER_NULL_ADDRESS && b_addr != FILE_MAPPER_IO_ERROR
                      && b_addr != FILE_MAPPER_FILE_NOT_FOUND);
+    ((volatile unsigned char *)b_addr)[GROW_REGION - 1] = GROW_SENTINEL;   /* before A goes on */
     atomic_store(&grow_b_done, 1);
 
     void *a_ret = NULL;
     TEST_ASSERT_EQUAL_INT(0, pthread_join(ta, &a_ret));
     mmapq_test_hook_set_rw_extend_pre(NULL);
-    mmapq_test_hook_set_rw_extend_force_fallback(0);
     uintptr_t a_addr = (uintptr_t)a_ret;
     TEST_ASSERT_TRUE(a_addr != FILE_MAPPER_NULL_ADDRESS && a_addr != FILE_MAPPER_IO_ERROR
                      && a_addr != FILE_MAPPER_FILE_NOT_FOUND);
@@ -213,8 +214,15 @@ static void grow_two_mappers(int force_fallback)
     TEST_ASSERT_EQUAL_INT(0, stat(GROW_FILE, &st));
     TEST_ASSERT_EQUAL_INT64_MESSAGE(2 * GROW_REGION, (int64_t)st.st_size,
         "the file was cut back below a region another mapper had mapped");
+    unsigned char got = 0;
+    fd = open(GROW_FILE, O_RDONLY);
+    TEST_ASSERT_TRUE(fd >= 0);
+    ssize_t n = pread(fd, &got, 1, 2 * GROW_REGION - 1);
+    close(fd);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(1, (int)n, "the sentinel's byte is past the end of the file");
+    TEST_ASSERT_EQUAL_HEX8_MESSAGE(GROW_SENTINEL, got, "the sentinel written before the other extension was lost");
 
-    ((volatile char *)b_addr)[GROW_REGION - 1] = 7;      /* safe only if the length held */
+    ((volatile char *)b_addr)[GROW_REGION - 2] = 7;      /* safe only if the length held */
     ((volatile char *)a_addr)[GROW_REGION - 1] = 5;
 
     file_mapper_unmap(a, a_addr, 0, GROW_REGION);
@@ -222,16 +230,6 @@ static void grow_two_mappers(int force_fallback)
     file_mapper_close(a); mmapqi_file_mapper_destroy(a);
     file_mapper_close(b); mmapqi_file_mapper_destroy(b);
     unlink(GROW_FILE);
-}
-
-void test_rw_concurrent_growth_never_shrinks(void)
-{
-    grow_two_mappers(0);
-}
-
-void test_rw_concurrent_growth_never_shrinks_without_fallocate(void)
-{
-    grow_two_mappers(1);
 }
 #endif
 
@@ -248,7 +246,6 @@ int main(void)
     RUN_TEST(test_rw_close_is_idempotent);
 #ifdef MMAPQ_TEST_HOOKS
     RUN_TEST(test_rw_concurrent_growth_never_shrinks);
-    RUN_TEST(test_rw_concurrent_growth_never_shrinks_without_fallocate);
 #endif
     return UNITY_END();
 }
