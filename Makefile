@@ -31,9 +31,9 @@ OBJS    = $(SRCS:.c=.o)
 DEPS    = $(OBJS:.o=.d)
 LIB     = libmmapq.a
 
-.PHONY: all demo bench echo_server batch_demo batch_bench batch_echo_server bench-suite batch-bench-suite interop test test-asan test-tsan test-multi mmapq-ids mmapq-ids-test install clean
+.PHONY: all demo bench echo_server batch_demo batch_bench batch_echo_server multi_writer_bench bench-suite batch-bench-suite interop test test-asan test-tsan test-multi mmapq-ids mmapq-ids-test install clean
 
-all: $(LIB) demo bench echo_server batch_demo batch_bench batch_echo_server
+all: $(LIB) demo bench echo_server batch_demo batch_bench batch_echo_server multi_writer_bench
 
 $(LIB): $(OBJS)
 	ar rcs $@ $^
@@ -69,6 +69,10 @@ batch_bench: $(LIB)
 batch_echo_server: $(LIB)
 	$(CC) $(CFLAGS) -Wno-missing-prototypes examples/batch_echo_server.c -L. -lmmapq $(LDFLAGS) -o batch_echo_server
 	@echo "built: batch_echo_server"
+
+multi_writer_bench: $(LIB)
+	$(CC) $(CFLAGS) -Wno-missing-prototypes examples/multi_writer_bench.c -L. -lmmapq $(LDFLAGS) -o multi_writer_bench
+	@echo "built: multi_writer_bench"
 
 # DEMO-01: the end-to-end demo lives next to its driver; not part of the
 # default build or test.sh (spec: audit/DEMO-01-spec.md v3).
@@ -119,5 +123,5 @@ install: $(LIB)
 	install -m 644 doc/reference/wire-format.md $(DESTDIR)$(DATADIR)/doc/mmapq/
 
 clean:
-	rm -f $(OBJS) $(DEPS) $(LIB) demo latency_bench echo_server batch_demo batch_latency_bench batch_echo_server
+	rm -f $(OBJS) $(DEPS) $(LIB) demo latency_bench echo_server batch_demo batch_latency_bench batch_echo_server multi_writer_bench
 	rm -rf tools/mmapq-ids/build

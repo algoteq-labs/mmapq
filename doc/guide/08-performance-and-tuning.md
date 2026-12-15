@@ -109,6 +109,40 @@ Override defaults via environment variables:
 BENCH_ITER=5000000 BENCH_MAPPER=11 ./scripts/bench.sh
 ```
 
+`BENCH_DIR` sets the queue directory (default `/tmp`); point it at a tmpfs or
+another filesystem to compare them.
+
+### Several writers on one queue
+
+The benchmarks above have one writer per queue. `scripts/multi_writer_bench.sh`
+measures several writer processes appending to the same queue. Each writer
+appends a message carrying its id and sequence number, then polls the queue
+until its own message comes back, reading the other writers' messages on the
+way. One writer is the uncontended baseline; two or more add the race for the
+next index and the cross-core reads of each other's entries. Every run checks
+itself (each writer finds its own message at the index the append returned,
+and sees every other writer's messages in order with no gaps) and fails
+otherwise.
+
+```bash
+make multi_writer_bench
+# writers on cores 5, 7, 9 (distinct physical cores), their mappers on core 0
+bash scripts/multi_writer_bench.sh --cpus 5,7,9 --mapper-cpu 0 --ns "1 2 3"
+# compare directories: one matrix column per directory
+bash scripts/multi_writer_bench.sh --cpus 5,7,9 --mapper-cpu 0 --dirs "/dev/shm/mwb /var/tmp/mwb"
+```
+
+It reports, per writer count, the append time, the time until the writer's own
+message is seen, how many other writers' entries a writer read per message,
+and the total throughput, as medians across repeats (`--repeats`, default 3).
+Every writer process has its own mapper thread, so give `--mapper-cpu` a
+housekeeping core rather than an isolated one. Identical closed loops can fall
+into step, which changes how often writers collide from run to run;
+`--jitter` (default `"0 200"`) adds a random pause of up to that many
+nanoseconds before each message to break the pattern, and the summary lists
+each run so two modes are visible. `bash scripts/multi_writer_bench.sh --help`
+lists every option.
+
 ## System configuration for best results
 
 Core isolation and thread placement are the baseline for the figures above.

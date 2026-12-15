@@ -33,6 +33,7 @@ batch_latency_bench
 echo_server
 batch_demo
 batch_echo_server
+multi_writer_bench
 interop_producer
 interop_consumer
 clock_bench
