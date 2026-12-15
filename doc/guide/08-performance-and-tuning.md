@@ -26,7 +26,7 @@ mapper thread. (Why: the Anti-Pattern Ledger in the
 
 *Measured 2026-12-02 (0.2.1, commit `3e976c3` — code-identical to the
 release apart from the version string), Intel i7-11800H,
-isolcpus 5,7,9 + THP as below. Each figure is the median of 6 runs.*
+isolcpus 5,7,9, configured as below. Each figure is the median of 6 runs.*
 
 Single-message queue — roundtrip to echo server in external process,
 async mapping, 20M iterations:
@@ -111,13 +111,16 @@ BENCH_ITER=5000000 BENCH_MAPPER=11 ./scripts/bench.sh
 
 ## System configuration for best results
 
+Core isolation and thread placement are the baseline for the figures above.
+CPU frequency settings change the tail a great deal, at a price in median
+latency; [chapter 10](10-system-tuning.md) covers each setting with its
+measured effect and its cost.
+
 1. **Core isolation** — kernel boot parameter `isolcpus=5,7,9` (or
    equivalent) to reserve cores for the client loop, server loop, and
    region mapper.
-2. **Transparent Huge Pages** — the library calls `madvise(MADV_HUGEPAGE)`
-   on mapped regions to reduce TLB pressure.
-3. **VDSO clock** — use `CLOCK_MONOTONIC` (the library default) to bypass
+2. **VDSO clock** — use `CLOCK_MONOTONIC` (the library default) to bypass
    the syscall overhead on timing.
-4. **Thread affinity** — always spawn background threads *before* pinning
+3. **Thread affinity** — always spawn background threads *before* pinning
    the calling thread; see Anti-Pattern D in the
    [maintainer guide](../contributing/maintainer_guide.md).

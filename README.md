@@ -219,7 +219,7 @@ coverage is the [feature matrix](doc/reference/feature-matrix.md).
   claim, with the test, model or argument behind it
 - The [user guide](doc/guide/01-concepts.md): concepts · single-message ·
   batch · re-sequenced commits · crash and restart · archiving and
-  reclamation · export/import · performance · trade-offs
+  reclamation · export/import · performance · system tuning · trade-offs
 - Reference: [wire format](doc/reference/wire-format.md) (normative) ·
   [error codes](doc/reference/error-codes.md) ·
   [feature matrix](doc/reference/feature-matrix.md) ·
