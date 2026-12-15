@@ -102,6 +102,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/file.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -3253,9 +3255,79 @@ static int run_verify(const char *dir, const char *qname, int nlogs, char **logs
     return bad;
 }
 
+/* ── Fatal-signal report (soak diagnostics) ─────────────────────────────────
+ * A process that dies of SIGBUS or SIGSEGV prints, to stderr (which churn
+ * keeps in the process's log), the faulting thread, the address, the mapping
+ * the address falls in (its /proc/self/maps line), the file offset, and the
+ * file's size now. Then the signal is raised again with its default action,
+ * so the exit status (-7 / -11) is unchanged. Only async-signal-safe calls
+ * (open, read, write, close, stat, syscall). */
+static void fs_puts(const char *s) { size_t n = strlen(s); while (n) { ssize_t w = write(2, s, n); if (w <= 0) return; s += w; n -= (size_t)w; } }
+static void fs_hex(uint64_t v) { char b[19]; b[0] = '0'; b[1] = 'x'; for (int i = 0; i < 16; i++) b[2 + i] = "0123456789abcdef"[(v >> (60 - 4 * i)) & 15]; b[18] = 0; fs_puts(b); }
+static void fs_dec(int64_t v) { char b[24]; int i = 23; b[i] = 0; int neg = v < 0; uint64_t u = neg ? (uint64_t)(-v) : (uint64_t)v; do { b[--i] = (char)('0' + u % 10); u /= 10; } while (u); if (neg) b[--i] = '-'; fs_puts(b + i); }
+static uint64_t fs_parse_hex(const char **p) { uint64_t v = 0; for (;; (*p)++) { char c = **p; int d = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1; if (d < 0) return v; v = v * 16 + (uint64_t)d; } }
+static void fs_report_line(const char *line, uint64_t addr)
+{
+    const char *p = line;
+    uint64_t lo = fs_parse_hex(&p); if (*p++ != '-') return;
+    uint64_t hi = fs_parse_hex(&p);
+    if (addr < lo || addr >= hi) return;
+    fs_puts("  mapping: "); fs_puts(line); fs_puts("\n");
+    while (*p == ' ') p++;
+    while (*p && *p != ' ') p++;   /* perms */
+    while (*p == ' ') p++;
+    uint64_t off = fs_parse_hex(&p);
+    const char *path = strchr(line, '/');
+    fs_puts("  file_offset="); fs_hex(off + (addr - lo));
+    fs_puts(" mapping_start_offset="); fs_hex(off); fs_puts(" mapping_length="); fs_hex(hi - lo);
+    if (path) {
+        struct stat st;
+        if (stat(path, &st) == 0) { fs_puts(" file_size_now="); fs_hex((uint64_t)st.st_size); }
+        else fs_puts(" file_size_now=(stat failed: file gone?)");
+    }
+    fs_puts("\n");
+}
+static void fatal_signal(int sig, siginfo_t *si, void *uc)
+{
+    (void)uc;
+    uint64_t addr = (uint64_t)(uintptr_t)si->si_addr;
+    long tid = syscall(SYS_gettid);
+    fs_puts(sig == SIGBUS ? "FATAL SIGBUS" : "FATAL SIGSEGV");
+    fs_puts(" pid="); fs_dec(getpid()); fs_puts(" tid="); fs_dec(tid);
+    fs_puts(" si_code="); fs_dec(si->si_code); fs_puts(" addr="); fs_hex(addr);
+    char path[64] = "/proc/self/task/", num[24]; int i = 23; num[i] = 0; long t = tid; do { num[--i] = (char)('0' + t % 10); t /= 10; } while (t);
+    strcat(path, num + i); strcat(path, "/comm");
+    int fd = open(path, O_RDONLY);
+    if (fd >= 0) { char c[32]; ssize_t n = read(fd, c, sizeof c - 1); close(fd); if (n > 0) { if (c[n - 1] == '\n') n--; c[n] = 0; fs_puts(" thread="); fs_puts(c); } }
+    fs_puts("\n");
+    fd = open("/proc/self/maps", O_RDONLY);
+    if (fd >= 0) {
+        static char buf[8192], line[1024];
+        size_t ll = 0; ssize_t n;
+        while ((n = read(fd, buf, sizeof buf)) > 0)
+            for (ssize_t k = 0; k < n; k++) {
+                if (buf[k] == '\n' || ll == sizeof line - 1) { line[ll] = 0; fs_report_line(line, addr); ll = 0; }
+                else line[ll++] = buf[k];
+            }
+        close(fd);
+    }
+    raise(sig);   /* SA_RESETHAND: the default action now */
+}
+static void install_fatal_signal_report(void)
+{
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_sigaction = fatal_signal;
+    sa.sa_flags = SA_SIGINFO | SA_RESETHAND;
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGBUS, &sa, NULL);
+    sigaction(SIGSEGV, &sa, NULL);
+}
+
 int main(int argc, char **argv)
 {
     setvbuf(stdout, NULL, _IOLBF, 0);
+    install_fatal_signal_report();
     if (argc >= 7 && !strcmp(argv[1], "trader")) {
         int async = argc >= 8 ? !strcmp(argv[7], "async") : 0;
         int want_id = argc >= 9 ? atoi(argv[8]) : -1;
