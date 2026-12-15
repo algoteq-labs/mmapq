@@ -16,11 +16,20 @@ obligation for every change to the archiver, the commit path, join, or
 ## Running it
 
 ```
-./check.sh            # all checks except the ~70 min one   (~25 min, 2 cores)
+./check.sh            # the default tier: every check except tier 2
 ./check.sh --quick    # counterexample checks only            (~8 min on 2 cores)
-./check.sh --all      # every tier-scheduled check            (~1.5 h)
+./check.sh --all      # every tier-scheduled check, tier 2 included
 ./check.sh fixed      # one named check
 ```
+
+How long it takes: TLC runs with `-workers auto`, so the time depends on the
+cores. The default tier (37 checks, about 700 million distinct states in
+all) took about 1 h 45 min on an 8-core i7-11800H laptop (2026-12-12) and
+takes several hours on 2 cores. Tier 2 adds nine longer checks, among them
+`cand31_bounded_late` (1 h 12 min on 2 cores), `cand35_bounded_listing` and
+the `cand54l_intent` family (hundreds of millions of states each); run it
+before a release, not routinely. The state files need disk space: point `out/` at a
+volume with tens of GB free for the long checks.
 
 `EXPECTED_VIOLATIONS` names, one line per expected-FAIL row of
 `cfg/EXPECTED`, the invariant that check's counterexample must violate (the

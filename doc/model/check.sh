@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # check.sh — run the mmapq protocol model checks and compare with cfg/EXPECTED.
 #
-#   ./check.sh                 fast + minutes-long checks (~25 min on 2 cores)
+#   ./check.sh                 the default tier (about 1 h 45 min on 8 cores, hours on 2)
 #   ./check.sh --quick         counterexample checks only (seconds to ~1 min each)
-#   ./check.sh --all           everything, incl. the ~70 min crash/listing-cap run
+#   ./check.sh --all           every tier-scheduled check, tier 2 included (pre-release)
 #   ./check.sh NAME [NAME..]   named checks (see cfg/EXPECTED)
 #
 # Exit status 0 iff every selected check matches its expected PASS/FAIL.
