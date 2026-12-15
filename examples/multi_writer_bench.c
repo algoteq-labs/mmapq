@@ -1,8 +1,10 @@
 /*
- * multi_writer_bench.c — multi-writer benchmark: two modes.
+ * multi_writer_bench.c — multi-writer benchmark: three modes.
  *
  *   --mode selfloop (default): the self-loop below.
  *   --mode rate: N producers on a schedule, one consumer; see "Rate mode" further down.
+ *   --mode append: N writers at full speed, no reader, then a full read-back;
+ *                  see "Append mode" further down.
  *
  * Self-loop mode.
  *
@@ -967,6 +969,294 @@ static int rate_main(int argc, char **argv)
     return fail ? 1 : 0;
 }
 
+/* ── Append mode ─────────────────────────────────────────────────────────────
+ *
+ * N writer processes append to one fresh queue as fast as they can: no reader,
+ * no schedule, no clock read per message. It measures how many messages the
+ * writers can publish together (per writer and in all), and it drives the
+ * queue's files hardest: every writer's mapper grows the shared header file at
+ * nearly the same moment.
+ *
+ *   multi_writer_bench --mode append --n N --dir D [--iters I] [--warmup W] [--size >=24]
+ *                      [--region BYTES] [--cpus c0,..] [--mapper-cpu M] [--sync] [--label L]
+ *
+ * --region BYTES: the queue's region size (a multiple of 32768; the largest
+ * file is 256 regions, as in the defaults). The default, 4 MB, grows the
+ * header file once per 524,288 messages; a small region (65536: once per
+ * 8,192) makes file growth, and so its races, frequent.
+ *
+ * Each writer appends W warm-up then I measured messages; the measured span is
+ * timed (monotonic clock, two reads per writer). Throughput in all = all
+ * measured messages / (last writer's end - first writer's start).
+ *
+ * After every writer has exited, this process opens the queue again as a new
+ * instance (synchronous mapping, a new poller) and reads everything back. It
+ * checks: indices 0, 1, 2, ... with no gap; every message's magic, writer id
+ * and length; each writer's sequence numbers 0, 1, 2, ... in order, none
+ * missing or repeated; every payload byte; and the totals, per writer and in
+ * all. Index continuity alone is not enough: a file cut back and grown again
+ * reads as free header slots, later appends take those indices again, and the
+ * queue ends early with no gap — only the per-writer sequences show the lost
+ * messages. Any failure: the first one is printed and the run exits 1.
+ *
+ * Self-check canary: build with -DMW_CANARY_SKIP_SEQ; writer 1 skips one
+ * sequence number and the read-back must report it. */
+
+#define AMSG_MAGIC 0x4D574141u   /* "MWAA" */
+
+typedef struct {
+    uint32_t writer;
+    uint32_t magic;
+    uint64_t seq;
+    uint32_t size;
+    uint32_t pad;
+} AMsg;                            /* first 24 bytes of every message; read with memcpy */
+
+typedef struct {
+    int64_t t_start, t_end;        /* monotonic ns around the measured appends */
+    int64_t msgs;                  /* measured messages appended */
+} AWriter;
+
+typedef struct {
+    atomic_int created, ready, go, failed;
+    char       first_error[200];
+    AWriter    w[MAX_WRITERS];
+} AShared;
+
+static inline uint8_t abyte(uint32_t w, uint64_t seq, int32_t j)
+{
+    return (uint8_t)((seq * 131u + (uint64_t)w * 17u + (uint64_t)j * 29u) & 0xFFu);
+}
+
+static void afail(AShared *sh, int w, const char *what, int rc)
+{
+    if (atomic_exchange(&sh->failed, 1) == 0)
+        snprintf(sh->first_error, sizeof sh->first_error, "writer %d: %s failed (rc=%d)", w, what, rc);
+    _exit(2);
+}
+
+static int append_open(const char *dir, int32_t region, MmapqRuntime *rt, MmapqIndexedQueue **q)
+{
+    return mmapq_indexed_queue_create(dir, "mwq", region, MMAPQ_INDEXED_QUEUE_DEFAULT_RING_SIZE,
+                                      MMAPQ_INDEXED_QUEUE_DEFAULT_REGIONS_TO_MAP_AHEAD, (int64_t)region * 256, 0,
+                                      MMAPQ_INDEXED_QUEUE_DEFAULT_TIMEOUT_NS, 0, rt, rt, q);
+}
+
+static void append_writer(AShared *sh, int w, int cpu, int mapper_cpu, int use_sync, const char *dir,
+                          int64_t warmup, int64_t iters, int size, int32_t region)
+{
+    MmapqRuntime *rt = NULL;
+    int rc;
+    if (!use_sync) {        /* the mapper thread first: it inherits the creator's affinity */
+        if ((rc = mmapq_runtime_region_mapper(&rt)) != 0) afail(sh, w, "runtime_region_mapper", rc);
+        if (mapper_cpu >= 0 && (rc = mmapq_runtime_set_affinity(rt, mapper_cpu)) != 0)
+            afail(sh, w, "runtime_set_affinity", rc);
+    }
+    if (cpu >= 0 && mmapq_thread_set_affinity(cpu) != 0) afail(sh, w, "set_affinity", errno);
+    if (w != 0)
+        while (!atomic_load(&sh->created))
+            if (atomic_load(&sh->failed)) _exit(2);
+    MmapqIndexedQueue *q = NULL;
+    MmapqIndexedAppender *ap = NULL;
+    if ((rc = append_open(dir, region, rt, &q)) != 0) afail(sh, w, "queue_create", rc);
+    if (w == 0) atomic_store(&sh->created, 1);
+    if ((rc = mmapq_indexed_queue_create_appender(q, &ap)) != 0) afail(sh, w, "create_appender", rc);
+    uint8_t *msg = calloc(1, (size_t)size);
+    if (!msg) afail(sh, w, "malloc", ENOMEM);
+
+    atomic_fetch_add(&sh->ready, 1);
+    while (!atomic_load(&sh->go))
+        if (atomic_load(&sh->failed)) _exit(2);
+
+    AMsg h = { .writer = (uint32_t)w, .magic = AMSG_MAGIC, .size = (uint32_t)size };
+    const int64_t total = warmup + iters;
+    int64_t t0 = 0;
+    for (int64_t k = 0; k < total; k++) {
+        if (k == warmup) t0 = (int64_t)mmapq_monotonic_nanos();
+        h.seq = (uint64_t)k;
+#ifdef MW_CANARY_SKIP_SEQ
+        if (w == 1 && k >= warmup + 1000) h.seq = (uint64_t)k + 1;   /* canary build: a gap the read-back must report */
+#endif
+        memcpy(msg, &h, sizeof h);
+        for (int32_t j = (int32_t)sizeof h; j < size; j++) msg[j] = abyte((uint32_t)w, h.seq, j);
+        int64_t idx = mmapq_indexed_appender_append(ap, msg, size);
+        if (idx < 0) afail(sh, w, "append", (int)idx);
+        if ((k & 0xFFFF) == 0 && atomic_load(&sh->failed)) _exit(2);
+    }
+    sh->w[w].t_end = (int64_t)mmapq_monotonic_nanos();
+    sh->w[w].t_start = t0;
+    sh->w[w].msgs = iters;
+    mmapq_indexed_appender_close(ap);
+    mmapq_indexed_queue_close(q);
+    if (rt) { mmapq_runtime_close(rt); mmapq_runtime_destroy(rt); }
+    _exit(0);
+}
+
+typedef struct {
+    int      n, size;
+    int64_t  next_index;
+    uint64_t next_seq[MAX_WRITERS];
+    int64_t  errors;
+    char     first_error[200];
+} AVerify;
+
+static MmapqNextMove on_append_msg(int64_t index, uint8_t appender_id, const void *data, int32_t length, void *ctx)
+{
+    (void)appender_id;
+    AVerify *v = (AVerify *)ctx;
+    char e[200] = "";
+    AMsg h;
+    if (index != v->next_index)
+        snprintf(e, sizeof e, "index %lld read where %lld was next", (long long)index, (long long)v->next_index);
+    else if (length != v->size)
+        snprintf(e, sizeof e, "index %lld: length %d, expected %d", (long long)index, length, v->size);
+    else {
+        memcpy(&h, data, sizeof h);
+        if (h.magic != AMSG_MAGIC || h.writer >= (uint32_t)v->n || h.size != (uint32_t)length)
+            snprintf(e, sizeof e, "index %lld: not a benchmark message (writer %u, magic %08x, size %u)",
+                     (long long)index, h.writer, h.magic, h.size);
+        else if (h.seq != v->next_seq[h.writer])
+            snprintf(e, sizeof e, "index %lld: writer %u sequence %llu where %llu was next (%s)", (long long)index,
+                     h.writer, (unsigned long long)h.seq, (unsigned long long)v->next_seq[h.writer],
+                     h.seq > v->next_seq[h.writer] ? "messages missing" : "repeated or out of order");
+        else {
+            const uint8_t *b = (const uint8_t *)data;
+            for (int32_t j = (int32_t)sizeof h; j < length; j++)
+                if (b[j] != abyte(h.writer, h.seq, j)) {
+                    snprintf(e, sizeof e, "index %lld: writer %u sequence %llu: payload byte %d is wrong",
+                             (long long)index, h.writer, (unsigned long long)h.seq, j);
+                    break;
+                }
+        }
+        if (h.magic == AMSG_MAGIC && h.writer < (uint32_t)v->n && h.seq >= v->next_seq[h.writer])
+            v->next_seq[h.writer] = h.seq + 1;      /* resynchronise, so one fault is reported once */
+    }
+    if (e[0] && v->errors++ == 0) snprintf(v->first_error, sizeof v->first_error, "%s", e);
+    v->next_index = index + 1;
+    return MMAPQ_NEXT_ADVANCE;
+}
+
+static int append_main(int argc, char **argv)
+{
+    int n = 1, size = 64, mapper_cpu = -1, use_sync = 0, ncpus = 0;
+    int64_t iters = 10000000, warmup = 100000, region = MMAPQ_INDEXED_QUEUE_DEFAULT_REGION_SIZE;
+    const char *dir = NULL, *label = "-";
+    int cpus[MAX_WRITERS];
+    for (int i = 0; i < MAX_WRITERS; i++) cpus[i] = -1;
+    for (int i = 1; i < argc; i++) {
+        const char *a = argv[i], *v = (i + 1 < argc) ? argv[i + 1] : NULL;
+        if (!strcmp(a, "--mode") && v) { i++; }
+        else if (!strcmp(a, "--n") && v) { n = atoi(v); i++; }
+        else if (!strcmp(a, "--iters") && v) { iters = atoll(v); i++; }
+        else if (!strcmp(a, "--warmup") && v) { warmup = atoll(v); i++; }
+        else if (!strcmp(a, "--size") && v) { size = atoi(v); i++; }
+        else if (!strcmp(a, "--region") && v) { region = atoll(v); i++; }
+        else if (!strcmp(a, "--dir") && v) { dir = v; i++; }
+        else if (!strcmp(a, "--cpus") && v) { ncpus = parse_cpus(v, cpus, MAX_WRITERS); i++; }
+        else if (!strcmp(a, "--mapper-cpu") && v) { mapper_cpu = atoi(v); i++; }
+        else if (!strcmp(a, "--label") && v) { label = v; i++; }
+        else if (!strcmp(a, "--sync")) use_sync = 1;
+        else { fprintf(stderr, "unknown or incomplete argument: %s\n", a); return 2; }
+    }
+    if (n < 1 || n > MAX_WRITERS || iters < 1 || warmup < 0 || size < (int)sizeof(AMsg) || !dir
+        || region < 32768 || region > (1 << 30) || region % 32768 != 0
+        || (double)n * (double)(warmup + iters) > 2e9) {
+        fprintf(stderr, "usage: multi_writer_bench --mode append --n 1..%d --dir D [--iters I] [--warmup W]"
+                        " [--size >=%d] [--region BYTES: a multiple of 32768] [--cpus c0,c1,..] [--mapper-cpu M]"
+                        " [--sync] [--label L] (at most 2e9 messages in all)\n", MAX_WRITERS, (int)sizeof(AMsg));
+        return 2;
+    }
+    if (ncpus < 0 || (ncpus > 0 && ncpus < n)) { fprintf(stderr, "--cpus must list at least --n cores\n"); return 2; }
+    for (int i = 0; i < n; i++)
+        if (cpus[i] >= 0 && cpus[i] == mapper_cpu) {
+            fprintf(stderr, "--mapper-cpu %d is also a writer core\n", mapper_cpu);
+            return 2;
+        }
+    AShared *sh = mmap(NULL, sizeof(AShared), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    if (sh == MAP_FAILED) { perror("mmap"); return 2; }
+    memset(sh, 0, sizeof *sh);
+    printf("multi_writer_bench: mode=append n=%d iters=%lld warmup=%lld size=%d region=%lld dir=%s runtime=%s mapper_cpu=%d label=%s\n",
+           n, (long long)iters, (long long)warmup, size, (long long)region, dir, use_sync ? "sync" : "region_mapper",
+           mapper_cpu, label);
+    fflush(stdout);
+
+    pid_t pids[MAX_WRITERS];
+    for (int w = 0; w < n; w++) {
+        pid_t p = fork();
+        if (p < 0) { perror("fork"); atomic_store(&sh->failed, 1); return 2; }
+        if (p == 0) append_writer(sh, w, cpus[w], mapper_cpu, use_sync, dir, warmup, iters, size, (int32_t)region);
+        pids[w] = p;
+    }
+    while (atomic_load(&sh->ready) < n && !atomic_load(&sh->failed)) sched_yield();
+    if (!atomic_load(&sh->failed)) atomic_store(&sh->go, 1);
+    int bad = 0;
+    for (int w = 0; w < n; w++) {
+        int st = 0;
+        waitpid(pids[w], &st, 0);
+        if (!WIFEXITED(st) || WEXITSTATUS(st) != 0) {
+            bad = 1;
+            if (WIFSIGNALED(st)) fprintf(stderr, "writer %d killed by signal %d\n", w, WTERMSIG(st));
+        }
+    }
+    if (atomic_load(&sh->failed) || bad) {
+        fprintf(stderr, "%s\n", sh->first_error[0] ? sh->first_error : "a writer did not finish");
+        printf("TOTAL label=%s mode=append n=%d tput=0 errors=1 status=FAIL\n", label, n);
+        return 1;
+    }
+
+    /* ── read-back, as a new queue instance ── */
+    AVerify v = { .n = n, .size = size };
+    MmapqIndexedQueue *q = NULL;
+    MmapqIndexedPoller *po = NULL;
+    int rc = append_open(dir, (int32_t)region, NULL, &q);
+    if (rc == 0) rc = mmapq_indexed_queue_create_poller(q, &po);
+    if (rc != 0) { fprintf(stderr, "read-back: opening the queue failed (rc=%d)\n", rc); return 2; }
+    const int64_t expected = (int64_t)n * (warmup + iters);
+    for (;;) {
+        MmapqPollResult r = mmapq_indexed_poller_poll(po, on_append_msg, &v);
+        if (r == MMAPQ_POLL_ADVANCED) continue;
+        if (r != MMAPQ_POLL_END_OF_STREAM && v.errors++ == 0)
+            snprintf(v.first_error, sizeof v.first_error, "read-back: poll returned %d (last error %d) at index %lld",
+                     (int)r, (int)mmapq_indexed_poller_last_error(po), (long long)v.next_index);
+        break;
+    }
+    mmapq_indexed_poller_close(po);
+    mmapq_indexed_queue_close(q);
+    for (int w = 0; w < n; w++)
+        if (v.next_seq[w] != (uint64_t)(warmup + iters) && v.errors++ == 0)
+            snprintf(v.first_error, sizeof v.first_error, "writer %d: %llu messages read back, %lld appended",
+                     w, (unsigned long long)v.next_seq[w], (long long)(warmup + iters));
+    if (v.next_index != expected && v.errors++ == 0)
+        snprintf(v.first_error, sizeof v.first_error, "%lld messages read back, %lld appended",
+                 (long long)v.next_index, (long long)expected);
+
+    int64_t t_first = INT64_MAX, t_last = 0, measured = 0;
+    printf("%-6s %-4s %12s %10s %12s\n", "writer", "cpu", "msgs", "Mmsg/s", "MB/s");
+    for (int w = 0; w < n; w++) {
+        AWriter *a = &sh->w[w];
+        double secs = (double)(a->t_end - a->t_start) / 1e9;
+        if (a->t_start < t_first) t_first = a->t_start;
+        if (a->t_end > t_last) t_last = a->t_end;
+        measured += a->msgs;
+        printf("%-6d %-4d %12lld %10.3f %12.1f\n", w, cpus[w], (long long)a->msgs, (double)a->msgs / secs / 1e6,
+               (double)a->msgs * size / secs / 1e6);
+    }
+    double span = (double)(t_last - t_first) / 1e9;
+    double tput = (double)measured / span;
+    printf("%-6s %-4s %12lld %10.3f %12.1f\n", "all", "-", (long long)measured, tput / 1e6, tput * size / 1e6);
+    printf("read-back: %lld messages, indices 0..%lld, %d writers: %s\n", (long long)v.next_index,
+           (long long)v.next_index - 1, n, v.errors ? "FAILED" : "complete, in order, payload intact");
+    if (v.errors) printf("first error: %s (%lld errors)\n", v.first_error, (long long)v.errors);
+    for (int w = 0; w < n; w++) {
+        AWriter *a = &sh->w[w];
+        printf("ARESULT label=%s n=%d writer=%d cpu=%d size=%d region=%lld msgs=%lld tput=%.0f\n", label, n, w, cpus[w],
+               size, (long long)region, (long long)a->msgs, (double)a->msgs / ((double)(a->t_end - a->t_start) / 1e9));
+    }
+    printf("TOTAL label=%s mode=append n=%d size=%d region=%lld tput=%.0f mbps=%.1f readback=%lld errors=%lld status=%s\n",
+           label, n, size, (long long)region, tput, tput * size / 1e6, (long long)v.next_index, (long long)v.errors, v.errors ? "FAIL" : "OK");
+    return v.errors ? 1 : 0;
+}
+
 /* ── --self-test: the profile parser and the schedules ── */
 
 static int rate_self_test(void)
@@ -1068,7 +1358,8 @@ int main(int argc, char **argv)
         }
         if (!strcmp(argv[i], "--mode") && i + 1 < argc) {
             if (!strcmp(argv[i + 1], "rate")) return rate_main(argc, argv);
-            if (strcmp(argv[i + 1], "selfloop")) { fprintf(stderr, "--mode is selfloop or rate\n"); return 2; }
+            if (!strcmp(argv[i + 1], "append")) return append_main(argc, argv);
+            if (strcmp(argv[i + 1], "selfloop")) { fprintf(stderr, "--mode is selfloop, rate or append\n"); return 2; }
         }
     }
     int n = 1, size = 64, mapper_cpu = -1, use_sync = 0, ncpus = 0;

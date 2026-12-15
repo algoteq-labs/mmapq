@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # multi_writer_bench.sh — run the multi-writer benchmark as a matrix, in one of
-# two modes (see examples/multi_writer_bench.c for both).
+# three modes (see examples/multi_writer_bench.c for all three).
 #
 # --mode selfloop (default): N writer processes share one indexed queue. Each
 # writer appends a message that carries its writer id and sequence number,
@@ -15,22 +15,31 @@
 # up as latency (no coordinated omission). The send lag (actual minus
 # scheduled send time) shows whether the producers kept to the schedule.
 #
+# --mode append: N writer processes append as fast as they can, with no
+# reader; the run reports messages/s and MB/s per writer and in all. Then the
+# queue is opened again as a new instance and read back in full. --region
+# sets the queue's region size: a small one (65536) grows the files often and
+# so stresses concurrent file growth.
+#
 # Every run checks itself (selfloop: each writer's own message at the index
 # the append returned, every other writer's messages gap-free and in order;
-# rate: every producer's messages complete, gap-free and in order) and a
-# failed check stops the matrix.
+# rate: every producer's messages complete, gap-free and in order; append:
+# indices contiguous from 0, every writer's sequence complete and in order,
+# every payload byte) and a failed check stops the matrix.
 #
 # Usage (from the repository root):
 #   make multi_writer_bench
 #   bash scripts/multi_writer_bench.sh --cpus 5,7,9 --mapper-cpu 0 [options]
 #   bash scripts/multi_writer_bench.sh --mode rate --ns 2 --cpus 5,7,9 --mapper-cpu 0 \
 #       --profile constant:rate=1M --profile poisson:rate=1M --profile ramp:from=100k,to=4M,over=20s
+#   bash scripts/multi_writer_bench.sh --mode append --ns "1 2 3" --cpus 5,7,9 --mapper-cpu 0
+#   bash scripts/multi_writer_bench.sh --mode append --region 65536 --sync --repeats 10   # growth stress
 #
 # Options (defaults in brackets):
-#   --mode M           selfloop or rate                           [selfloop]
+#   --mode M           selfloop, rate or append                   [selfloop]
 #   --cpus LIST        cores, distinct physical cores (no hyperthread siblings):
-#                      selfloop: one per writer; rate: one per producer, then
-#                      the consumer's [none: unpinned, with a warning]
+#                      selfloop, append: one per writer; rate: one per producer,
+#                      then the consumer's [none: unpinned, with a warning]
 #   --mapper-cpu M     core for the mapper threads; every process has its own
 #                      mapper, so use a housekeeping core, not an isolated one
 #                      [-1: unpinned]
@@ -38,10 +47,13 @@
 #   --dirs "LIST"      queue base directories, one matrix column each
 #                      [${BENCH_DIR:-/tmp}]
 #   --iters I          measured messages per writer / producer
-#                      [selfloop 10000000, rate 1000000; ramp derives its own]
+#                      [selfloop 10000000, rate 1000000, append 10000000;
+#                      ramp derives its own]
 #   --warmup W         warm-up messages per writer / producer
-#                      [selfloop 100000, rate 10000]
-#   --size S           message bytes                [64; selfloop >= 16, rate >= 40]
+#                      [selfloop 100000, rate 10000, append 100000]
+#   --size S           message bytes    [64; selfloop >= 16, rate >= 40, append >= 24]
+#   --region R         append: the queue's region size, a multiple of 32768
+#                      [4194304, the default]
 #   --repeats R        repeats of the whole matrix                [3]
 #   --jitter "LIST"    selfloop: random spin of 0..J ns before each iteration
 #                      ["0 200"] (identical closed loops can fall into step;
@@ -67,7 +79,7 @@ export LC_ALL=C
 cd "$(dirname "$0")/.."
 
 MODE=selfloop; CPUS=""; MAPPER=-1; NS="1 2 3"; DIRS="${BENCH_DIR:-/tmp}"; ITERS=""; WARMUP=""
-SIZE=64; REPEATS=3; JITTER="0 200"; SYNC=""; OUT=./mwb-out-$(date +%Y%m%d-%H%M%S)
+SIZE=64; REPEATS=3; JITTER="0 200"; SYNC=""; OUT=./mwb-out-$(date +%Y%m%d-%H%M%S); REGION=""
 PROFILES=()
 refuse() { echo "REFUSE: $*" >&2; exit 2; }
 while [ $# -gt 0 ]; do
@@ -84,8 +96,9 @@ while [ $# -gt 0 ]; do
         --jitter)     [ $# -ge 2 ] || refuse "--jitter needs a value"; JITTER=$2; shift 2 ;;
         --profile)    [ $# -ge 2 ] || refuse "--profile needs a value"; PROFILES+=("$2"); shift 2 ;;
         --out)        [ $# -ge 2 ] || refuse "--out needs a value"; OUT=$2; shift 2 ;;
+        --region)     [ $# -ge 2 ] || refuse "--region needs a value"; REGION=$2; shift 2 ;;
         --sync)       SYNC="--sync"; shift ;;
-        -h|--help)    sed -n '2,64p' "$0"; exit 0 ;;
+        -h|--help)    sed -n '2,76p' "$0"; exit 0 ;;
         *)            refuse "unknown argument $1 (see --help)" ;;
     esac
 done
@@ -94,8 +107,14 @@ case "$MODE" in
               ITERS=${ITERS:-10000000}; WARMUP=${WARMUP:-100000} ;;
     rate)     [ ${#PROFILES[@]} -ge 1 ] || refuse "--mode rate needs at least one --profile"
               ITERS=${ITERS:-1000000}; WARMUP=${WARMUP:-10000} ;;
-    *)        refuse "--mode is selfloop or rate" ;;
+    append)   [ ${#PROFILES[@]} -eq 0 ] || refuse "--profile is for --mode rate"
+              ITERS=${ITERS:-10000000}; WARMUP=${WARMUP:-100000}; REGION=${REGION:-4194304}
+              case "$REGION" in ''|*[!0-9]*) refuse "--region: '$REGION' is not a number";; esac
+              [ "$REGION" -ge 32768 ] && [ $((REGION % 32768)) -eq 0 ] && [ "$REGION" -le 1073741824 ] \
+                  || refuse "--region $REGION: a multiple of 32768, at most 1 GB" ;;
+    *)        refuse "--mode is selfloop, rate or append" ;;
 esac
+[ -z "$REGION" ] || [ "$MODE" = append ] || refuse "--region is for --mode append"
 
 BIN=./multi_writer_bench
 [ -x "$BIN" ] || refuse "$BIN not found. Run: make multi_writer_bench"
@@ -163,7 +182,7 @@ OUT=$(cd "$OUT" && pwd)
     echo "date: $(date -Is)"
     echo "repo: $(git rev-parse HEAD 2>/dev/null || echo 'not a git checkout') $(git status --porcelain 2>/dev/null | grep -q . && echo '(modified)')"
     echo "kernel: $(uname -r) $(uname -m)"
-    echo "mode: $MODE cpus: ${CPUS:-unpinned} mapper: $MAPPER ns: $NS iters: $ITERS warmup: $WARMUP size: $SIZE repeats: $REPEATS mapping: ${SYNC:-async}"
+    echo "mode: $MODE cpus: ${CPUS:-unpinned} mapper: $MAPPER ns: $NS iters: $ITERS warmup: $WARMUP size: $SIZE repeats: $REPEATS mapping: ${SYNC:-async}${REGION:+ region: $REGION}"
     [ "$MODE" = selfloop ] && echo "jitter: $JITTER"
     for p in "${PROFILES[@]}"; do echo "profile: $p"; done
     echo "governor warning:${GOV_WARN:- none}"
@@ -183,7 +202,7 @@ run() {   # run <dirlabel> <base> <logname> <args...>
         "${CPU_ARG[@]}" --mapper-cpu "$MAPPER" --label "$dl" $SYNC > "$log" 2>&1
     rc=$?
     rm -rf -- "$q"
-    grep -E '^(RESULT|RRESULT|TOTAL) ' "$log" | sed "s/^/run=$(basename "$log" .log) /" >> "$RES"
+    grep -E '^(RESULT|RRESULT|ARESULT|TOTAL) ' "$log" | sed "s/^/run=$(basename "$log" .log) /" >> "$RES"
     t=$(grep '^TOTAL ' "$log" | sed 's/^TOTAL //')
     printf '%-28s %s\n' "$(basename "$log" .log)" "${t:-no TOTAL line (rc=$rc)}"
     if [ "$rc" -ne 0 ]; then
@@ -201,6 +220,17 @@ if [ "$MODE" = selfloop ]; then
                     k=$((k + 1))
                     run "d$k" "$base" "r$r-n$n-j$j-d$k" --n "$n" --jitter-ns "$j"
                 done
+            done
+        done
+    done
+elif [ "$MODE" = append ]; then
+    echo "== matrix: mode=append repeats=$REPEATS ns=[$NS] region=$REGION dirs=[$DIRS]"
+    for ((r = 1; r <= REPEATS; r++)); do
+        for n in $NS; do
+            k=0
+            for base in $DIRS; do
+                k=$((k + 1))
+                run "d$k" "$base" "r$r-n$n-d$k" --mode append --n "$n" --region "$REGION"
             done
         done
     done
@@ -256,6 +286,24 @@ if mode == 'selfloop':
     print('Times in ns. app = the append call; it = append + poll until the own message is seen')
     print('(the jitter spin excluded); skipped_per_iter = other writers\' entries read per iteration;')
     print('Mmsg/s = total throughput over all writers (includes the jitter spin).')
+elif mode == 'append':
+    tot = defaultdict(list)                             # (dir, n) -> [TOTAL dict per run]
+    byrun = defaultdict(lambda: defaultdict(list))      # (dir, n) -> run -> [writer tput]
+    for f in lines:
+        d = kv(f)
+        if f[1] == 'TOTAL': tot[(d['label'], int(d['n']))].append(d)
+        elif f[1] == 'ARESULT': byrun[(d['label'], int(d['n']))][d['run']].append(float(d['tput']))
+    print('%-4s %2s %4s %12s %10s %15s %14s' % ('dir', 'n', 'runs', 'Mmsg/s all', 'MB/s all', 'Mmsg/s/writer', 'all min..max'))
+    for key in sorted(tot):
+        t = [float(d['tput']) for d in tot[key]]
+        m = [float(d['mbps']) for d in tot[key]]
+        pw = [st.mean(v) for v in byrun[key].values()]
+        print('%-4s %2d %4d %12.3f %10.1f %15.3f %6.2f..%-6.2f' % (key[0], key[1], len(t), st.median(t) / 1e6,
+              st.median(m), st.median(pw) / 1e6 if pw else 0.0, min(t) / 1e6, max(t) / 1e6))
+    print('\nDirectories: ' + '  '.join('d%d=%s' % (i + 1, d) for i, d in enumerate(dirs)))
+    print('Medians across repeats. all = every writer\'s measured messages / (last end - first start);')
+    print('per writer = its messages / its own span. Every run was read back in full as a new queue')
+    print('instance: indices contiguous, each writer\'s sequence complete and in order, payload bytes.')
 else:
     rows = defaultdict(list)                            # (dir, profile, n, who) -> [dict per run]
     for f in lines:

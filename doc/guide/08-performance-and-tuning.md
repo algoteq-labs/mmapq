@@ -171,6 +171,28 @@ time by spinning, never by sleeping, so give every producer and the consumer
 a core of its own: with fewer cores than busy processes the results measure
 the scheduler, and the script warns about it.
 
+`--mode append` measures how fast several writers can publish together: each
+writer appends as fast as it can, with no reader, no schedule and no clock
+read per message, and the run reports messages/s and MB/s per writer and in
+all. Afterwards the queue is opened again as a new instance and read back in
+full: the indices must run from 0 with no gap, each writer's sequence numbers
+must be complete and in order, and every payload byte must match. The last
+check matters more than it looks: a defect that loses messages can leave the
+indices contiguous (later appends taking the lost entries' places), and only
+the per-writer sequences show it.
+
+```bash
+# throughput: one, two and three writers on cores 5, 7, 9, the mappers on core 0
+bash scripts/multi_writer_bench.sh --mode append --ns "1 2 3" --cpus 5,7,9 --mapper-cpu 0
+# file-growth stress: 64 KB regions grow the files every few thousand messages
+bash scripts/multi_writer_bench.sh --mode append --region 65536 --ns 4 --repeats 10 --sync
+```
+
+`--region` sets the queue's region size (a multiple of 32 KB; the default is
+4 MB). With small regions the header file, which every writer grows, is
+extended far more often, which is what the stress run is for; it is not a
+tuning recommendation.
+
 ## System configuration for best results
 
 Core isolation and thread placement are the baseline for the figures above.
