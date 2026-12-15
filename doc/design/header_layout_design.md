@@ -198,6 +198,17 @@ for concurrency:
   is a generous margin above what's typically needed while still being
   far short of the full 256 ID space).
 
+Measured with concurrent writers on the reference machine (a self-loop
+benchmark: each writer appends, then polls the same queue until its own
+message comes back; two and three writers; compared with a horizontal layout
+built for the comparison only): with this layout the commit CAS met about
+2.7× fewer cache lines last modified by another core, the walk after a lost
+commit race met about 5× more, and the read path met fewer. The horizontal
+layout was faster with two writers and had the lower P99.9 with three; this
+layout had the higher throughput with three. The layout moves the cost of
+concurrency between the commit, the walk and the read path; it does not
+remove it.
+
 
 ---
 
@@ -208,13 +219,13 @@ The cost of a larger `sectorSize` is header file footprint: one block at
 difference in how much header-file space a fully-populated block of
 indices occupies on disk and in the TLB/cache working set. This is a
 real, deliberate tradeoff, not an oversight: the queue is trading header
-file density for cache/prefetcher isolation margin, and the measured
-benchmarks confirm this trade pays off on the reference hardware. Queue
-files use 4 KB pages there (see chapter 10 of the guide); with the queue
-directory on 2 MB pages the layout's advantage was unchanged.
+file density for the measured tail-latency advantage and the concurrency
+headroom described in §4. On the reference machine queue files use 4 KB
+pages (see chapter 10 of the guide); with the queue directory on 2 MB pages
+the layout's advantage was unchanged.
 
 If header file size becomes a binding constraint in a future deployment
-(e.g. very memory-constrained embedded targets without huge page support),
+(e.g. very memory-constrained embedded targets),
 `sectorSize = 8` remains a fully valid, correct configuration — it simply
 trades some of the upper-percentile latency margin back for an 64×
 smaller header footprint. The layout formula in §2 supports either choice
@@ -236,9 +247,11 @@ in §2 — verified term-for-term against the worked example above.
 
 By using modulo for `sector_index` and division for `word_index`, the
 implementation transposes the traditional horizontal walk into a
-**vertical walk** across sectors. This ensure sequential writes land in
-different cache lines, effectively eliminating false sharing for concurrent
-appenders.
+**vertical walk** across sectors. Consecutive indices land in different
+cache lines, so up to `sectorSize` appenders committing different indices
+never write to the same line. This does not make concurrency free: an
+appender that loses a commit race walks forward one index at a time, and in
+this layout every step of that walk is a different cache line (see §4).
 
 ---
 
@@ -286,12 +299,16 @@ against the frozen-format promise.
 - `sectorSize` is a tunable parameter, not a fixed constant — 8, 64, 128,
   or any multiple of 8 that fits the header region budget are all
   correct choices.
-- The layout guarantees concurrent appenders up to `sectorSize` in count
-  never share a cache line, eliminating false sharing on the commit path.
+- The layout guarantees that up to `sectorSize` appenders committing
+  different indices never write to the same cache line. With concurrent
+  writers it trades contended misses on the commit for misses on the walk
+  after a lost commit race (§4).
 - `sectorSize = 64` is the chosen production value: it provides ample
   concurrency headroom (64 simultaneously isolated appenders) and
-  measurably better upper-percentile latency than smaller values, at the
-  cost of a larger (but THP-absorbable) header file footprint.
+  measurably better upper-percentile latency than smaller values on the
+  reference machine, at the cost of a larger header file footprint (32 KB
+  per block, on 4 KB pages unless the queue directory is a tmpfs mounted
+  `huge=always`).
 - This is a deliberate, measured engineering choice, not a default left
   unexamined — the queue's design explicitly supports retuning this
   parameter for different deployment constraints without any change to

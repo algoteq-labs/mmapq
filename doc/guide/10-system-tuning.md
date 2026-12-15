@@ -224,12 +224,23 @@ synchronous region change (section 2) takes correspondingly longer.
 - **Huge pages.** The library asks for transparent huge pages on its mappings,
   but on a default system queue files still get 4 KB pages: tmpfs follows its
   own `huge=` mount option (default `never`), and the hint currently arrives
-  after the pages are already populated. A queue directory on a tmpfs mounted
-  with `huge=always` does get 2 MB pages. Measured with the instrumented
-  benchmark: synchronous mode gained about 17 % throughput and a slightly
-  lower P99; async throughput was unchanged; the internal server's P99.9 got
-  worse. Only for transient queues, and measure
-  your own workload first.
+  after the pages are already populated. A tmpfs mounted `huge=advise` and a
+  disk filesystem give 4 KB pages too. A queue directory on a tmpfs mounted
+  with `huge=always` does get 2 MB pages. Measured with `scripts/bench.sh`
+  (`BENCH_DIR` on that tmpfs, against the same tmpfs mounted `huge=never`;
+  medians of 3 runs, turbo on, uncore free):
+
+  | Mode | `huge=never` | `huge=always` |
+  |---|---|---|
+  | Synchronous, round trips/s | 2.85 M | 3.37 M (+18 %) |
+  | Synchronous, P99 | 375 ns | 353 ns |
+  | Synchronous, P99.999 | 3.75 ms | 0.79 ms |
+  | Async and internal, round trips/s | — | within 2 % |
+  | Internal, P99.9 | 1,658 ns | 2,047 ns (worse) |
+
+  The synchronous writer maps each new region on its own thread, and 2 MB
+  pages make that much cheaper. Only for transient queues, and measure your
+  own workload first.
 
 ## 8. Not measured
 
