@@ -4,6 +4,12 @@
 #   ./scripts/test.sh            # normal build + tests
 #   ./scripts/test.sh --asan     # AddressSanitizer (leak + memory error detection)
 #   ./scripts/test.sh --tsan     # ThreadSanitizer (data race detection)
+#
+# Suites run in parallel, MMAPQ_TEST_JOBS at a time (default: the number of
+# CPUs; 1 runs them one after another). Every suite uses its own paths under
+# /tmp (checked by tracing every suite's file system calls: no path is shared
+# between suites), so they cannot see each other's queues. The output is
+# printed in suite order either way, so logs read the same.
 
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -327,11 +333,62 @@ run_ids_integration() {
     classify_tests test_ids_integration "$label" "$cflags" "$OUT"
 }
 
-# ── Normal mode ────────────────────────────────────────────────────────────
+# ── Parallel suite runs (TEST-SPEED-01 part 2) ─────────────────────────────
+# Suites run MMAPQ_TEST_JOBS at a time, each into its own log and exit-code
+# file under $OBJ_ROOT/runs/<label>; the loops below report them in TESTS
+# order, as before. Different suites never share a path under /tmp (checked
+# by tracing every suite's file system calls), but a suite uses the SAME
+# paths in both loops, so a suite's normal and release runs must not
+# overlap. The exception is test_crash_composition, which takes most of
+# the time and uses a per-process directory: both of its runs start first,
+# in pool 1 with the other normal-loop suites; pool 2 then runs the other
+# release-loop suites.
+JOBS="${MMAPQ_TEST_JOBS:-$(nproc)}"
+case "$JOBS" in ''|*[!0-9]*|0) echo "MMAPQ_TEST_JOBS must be a positive integer (got '$JOBS')"; exit 1 ;; esac
+RUNNING=0
+spawn() {   # spawn LABEL CFLAGS TEST — run one suite in the background
+    mkdir -p "$OBJ_ROOT/runs/$1"
+    (
+        OBJDIR="$OBJ_ROOT/$1"
+        rc=0
+        run_test "$3" "$1" "$2" > "$OBJ_ROOT/runs/$1/$3.log" 2>&1 || rc=$?
+        echo "$rc" > "$OBJ_ROOT/runs/$1/$3.rc"
+    ) &
+    RUNNING=$((RUNNING + 1))
+    if [ "$RUNNING" -ge "$JOBS" ]; then
+        wait -n || true
+        RUNNING=$((RUNNING - 1))
+    fi
+}
+drain() { wait || true; RUNNING=0; }
+
+# suite_result LABEL TEST — print the suite's captured output; return its run_test code
+suite_result() {
+    local d="$OBJ_ROOT/runs/$1" rc
+    cat "$d/$2.log"
+    rc=$(cat "$d/$2.rc" 2>/dev/null || echo 1)
+    return "$rc"
+}
+
 build_objs "$MODE" "$CFLAGS" || exit 1
+CFLAGS_RELEASE="$(make -s print-cflags-release)"
+build_objs release "$CFLAGS_RELEASE" || exit 1
+spawn "$MODE" "$CFLAGS" test_crash_composition
+spawn release "$CFLAGS_RELEASE" test_crash_composition
+for TEST in "${TESTS[@]}"; do
+    [ "$TEST" = test_crash_composition ] || spawn "$MODE" "$CFLAGS" "$TEST"
+done
+drain
+for TEST in "${TESTS[@]}"; do
+    [ "$TEST" = test_crash_composition ] || spawn release "$CFLAGS_RELEASE" "$TEST"
+done
+drain
+
+# ── Normal mode ────────────────────────────────────────────────────────────
+OBJDIR="$OBJ_ROOT/$MODE"
 for TEST in "${TESTS[@]}"; do
     rc=0
-    run_test "$TEST" "$MODE" "$CFLAGS" || rc=$?
+    suite_result "$MODE" "$TEST" || rc=$?
     case "$rc" in
         0) echo "PASS ($MODE): $TEST"; PASS=$((PASS+1)) ;;
         2) SKIP=$((SKIP+1)) ;;
@@ -352,7 +409,6 @@ fi
 # ── Release-flags validation (every suite in TESTS + gates under exact release flags) ──
 echo ""
 echo "=== release-flags validation ==="
-CFLAGS_RELEASE="$(make -s print-cflags-release)"
 REL_PASS=0
 REL_FAIL=0
 REL_SKIP=0
@@ -364,10 +420,10 @@ echo '#include "mmapq.h"' | gcc $GATE_CFLAGS_RELEASE -x c - -c -o /dev/null 2>&1
     echo "PASS (release): mmapq.h umbrella" || \
     { echo "FAIL (release): mmapq.h umbrella header did not compile"; ((REL_FAIL++)); }
 
-build_objs release "$CFLAGS_RELEASE" || exit 1
+OBJDIR="$OBJ_ROOT/release"
 for TEST in "${TESTS[@]}"; do
     rc=0
-    run_test "$TEST" "release" "$CFLAGS_RELEASE" || rc=$?
+    suite_result release "$TEST" || rc=$?
     case "$rc" in
         0) echo "PASS (release): $TEST"; REL_PASS=$((REL_PASS+1)) ;;
         2) REL_SKIP=$((REL_SKIP+1)) ;;

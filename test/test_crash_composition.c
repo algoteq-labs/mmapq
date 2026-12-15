@@ -65,7 +65,10 @@
 #define CC_FILE_G2  65536
 #define CC_RING     4
 #define CC_TIMEOUT  5000000000ULL
-#define CC_ROOT     "/tmp/mmapq_cc"
+/* Per-process root: test.sh runs this suite's normal and release builds at
+ * the same time, so the two must not share a directory. */
+static char cc_root[64];
+#define CC_ROOT     cc_root
 #define CC_QUEUE    "q"
 
 /* kill points (spec §2) */
@@ -1977,6 +1980,7 @@ void test_cc_misfit_synthesis(void)
 
 int main(void)
 {
+    snprintf(cc_root, sizeof cc_root, "/tmp/mmapq_cc_%ld", (long)getpid());
     UNITY_BEGIN();
     /* the named pins first (fast feedback), then the matrices; the two
      * single-message matrices last — their Q4-marker and G2 exact-fit cells
