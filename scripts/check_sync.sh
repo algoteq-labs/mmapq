@@ -300,6 +300,9 @@ run_cross presence_fresh
 run_cross bash mmapq/scripts/check_published_urls.sh
 run_cross bash mmapq/scripts/check_published_urls.sh --self-test
 
+# Verify every bench client invocation passes the queue directory
+run_cross bash mmapq/scripts/check_bench_dirs.sh
+
 # Verify binding symbols are declared in public headers
 run_cross bash mmapq/scripts/check_binding_symbols.sh
 

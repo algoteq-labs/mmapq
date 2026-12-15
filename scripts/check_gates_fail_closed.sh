@@ -33,6 +33,7 @@ REGISTRY+=("mmapq/scripts/check_readme_examples.sh|mmapq/README.md mmapq-rs/READ
 REGISTRY+=("mmapq-py/scripts/check_enum_sync.sh||mmapq/include mmapq-py/src/mmapq/types.py")
 REGISTRY+=("mmapq-py/scripts/check_no_layout_mirrors.sh||mmapq/include mmapq-py/setup.py")
 REGISTRY+=("mmapq/scripts/check_published_urls.sh||mmapq-rs/.gitmodules mmapq-py/.gitmodules mmapq-rs/Cargo.toml mmapq-py/pyproject.toml mmapq-py/setup.py mmapq-rs/README.md mmapq-py/README.md mmapq-py/src/mmapq/_version.py mmapq/include/mmap_platform.h")
+REGISTRY+=("mmapq/scripts/check_bench_dirs.sh||mmapq/scripts/bench.sh mmapq/scripts/batch_bench.sh mmapq-rs/scripts/bench.sh mmapq-rs/scripts/batch_bench.sh")
 REGISTRY+=("mmapq/scripts/check_mirrors.sh||mmapq-rs/c/src mmapq-py/c/src")
 REGISTRY+=("mmapq/scripts/check_api_coverage.sh||mmapq/libmmapq.a mmapq/test mmapq/include")
 # Binding-coverage gate, registered with the --rust arm only. The --python
@@ -169,6 +170,9 @@ copy_subsets() {
     cp -a "$ROOT/mmapq-rs/doc/." "$WORK/mmapq-rs/doc/"
     cp "$ROOT/mmapq-py/LICENSE" "$WORK/mmapq-py/LICENSE"
     cp "$ROOT/mmapq-rs/build.rs" "$WORK/mmapq-rs/build.rs"
+    # check_bench_dirs.sh reads the Rust latency scripts.
+    mkdir -p "$WORK/mmapq-rs/scripts"
+    cp -a "$ROOT/mmapq-rs/scripts/." "$WORK/mmapq-rs/scripts/"
     cp "$ROOT/mmapq-rs/.gitmodules" "$WORK/mmapq-rs/.gitmodules"
     cp "$ROOT/mmapq-py/.gitmodules" "$WORK/mmapq-py/.gitmodules"
     cp "$ROOT/mmapq-py/pyproject.toml" "$WORK/mmapq-py/pyproject.toml"
