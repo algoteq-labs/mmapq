@@ -6,7 +6,8 @@
 #   ./scripts/test.sh --tsan     # ThreadSanitizer (data race detection)
 #
 # Suites run in parallel, MMAPQ_TEST_JOBS at a time (default: the number of
-# CPUs; 1 runs them one after another). Every suite uses its own paths under
+# CPUs this process may use, capped by a cgroup CPU quota; 1 runs them one
+# after another). Every suite uses its own paths under
 # /tmp (checked by tracing every suite's file system calls: no path is shared
 # between suites), so they cannot see each other's queues. The output is
 # printed in suite order either way, so logs read the same.
@@ -343,7 +344,25 @@ run_ids_integration() {
 # the time and uses a per-process directory: both of its runs start first,
 # in pool 1 with the other normal-loop suites; pool 2 then runs the other
 # release-loop suites.
-JOBS="${MMAPQ_TEST_JOBS:-$(nproc)}"
+# default_jobs [CGROUP_ROOT] — the CPUs this process may use: nproc (which
+# honours the CPU affinity mask), capped by a cgroup CPU quota when one is
+# set (v2 cpu.max, or v1 cpu.cfs_quota_us / cpu.cfs_period_us), since a
+# container limited to 2 CPUs on a 16-CPU host still reports 16 from nproc.
+default_jobs() {
+    local cg="${1:-/sys/fs/cgroup}" n q p lim=""
+    n=$(nproc)
+    if [ -r "$cg/cpu.max" ]; then
+        read -r q p < "$cg/cpu.max" || true
+        [ "${q:-max}" != max ] && [ "${p:-0}" -gt 0 ] 2>/dev/null && lim=$(( (q + p - 1) / p ))
+    elif [ -r "$cg/cpu/cpu.cfs_quota_us" ] && [ -r "$cg/cpu/cpu.cfs_period_us" ]; then
+        q=$(cat "$cg/cpu/cpu.cfs_quota_us"); p=$(cat "$cg/cpu/cpu.cfs_period_us")
+        [ "${q:--1}" -gt 0 ] 2>/dev/null && [ "${p:-0}" -gt 0 ] && lim=$(( (q + p - 1) / p ))
+    fi
+    if [ -n "$lim" ] && [ "$lim" -lt "$n" ]; then n=$lim; fi
+    [ "$n" -ge 1 ] || n=1
+    echo "$n"
+}
+JOBS="${MMAPQ_TEST_JOBS:-$(default_jobs)}"
 case "$JOBS" in ''|*[!0-9]*|0) echo "MMAPQ_TEST_JOBS must be a positive integer (got '$JOBS')"; exit 1 ;; esac
 RUNNING=0
 spawn() {   # spawn LABEL CFLAGS TEST — run one suite in the background

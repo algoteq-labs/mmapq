@@ -164,13 +164,17 @@ To ensure clean exits in separate processes or languages, the following handshak
 
 ### Running the suites
 `scripts/test.sh` runs the C suites in parallel, as many at a time as there
-are CPUs; `MMAPQ_TEST_JOBS=1` runs them one after another. Output is printed
+are CPUs (those the process may use, capped by a cgroup CPU quota such as a
+container's `--cpus`); `MMAPQ_TEST_JOBS=N` sets the number, and
+`MMAPQ_TEST_JOBS=1` runs them one after another. Output is printed
 in suite order either way. Suites use fixed paths under `/tmp`: every suite
 must use its own names (no path may be shared between two suites), and only
 one `test.sh` may run at a time on a machine. A suite that runs in the
 normal and the release loop uses the same paths in both, so those two runs
 never overlap; `test_crash_composition`, the longest suite, uses a
-per-process directory so that its two runs can.
+per-process directory (`/tmp/mmapq_cc_<pid>`) so that its two runs can. A
+run killed before it cleans up leaves that directory behind; the suite's next
+run removes the directories of processes that no longer exist.
 
 ### ThreadSanitizer (TSAN) Workaround
 TSAN has a known conflict with `mmap` on some kernels (`unexpected memory mapping`). To verify logic races without mapping failures, run with ASLR disabled:

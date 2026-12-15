@@ -56,6 +56,8 @@
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <poll.h>
+#include <dirent.h>
+#include <errno.h>
 
 /* ── Geometry (spec §1): the smallest legal real geometry — CAND-38 makes
  * region_size % 32768 == 0 mandatory. G1: boundary == file rollover; G2:
@@ -66,7 +68,9 @@
 #define CC_RING     4
 #define CC_TIMEOUT  5000000000ULL
 /* Per-process root: test.sh runs this suite's normal and release builds at
- * the same time, so the two must not share a directory. */
+ * the same time, so the two must not share a directory. A run killed before
+ * its tearDown (timeout, Ctrl-C) leaves its root behind; the next run removes
+ * the roots of processes that no longer exist (cc_sweep_stale_roots). */
 static char cc_root[64];
 #define CC_ROOT     cc_root
 #define CC_QUEUE    "q"
@@ -1978,8 +1982,29 @@ void test_cc_misfit_synthesis(void)
 #endif
 }
 
+/* Remove /tmp/mmapq_cc_<pid> roots whose process is gone. A root whose pid
+ * is alive (a concurrent run, or a reused pid) is left alone. */
+static void cc_sweep_stale_roots(void)
+{
+    DIR *d = opendir("/tmp");
+    if (!d) return;
+    struct dirent *e;
+    while ((e = readdir(d)) != NULL) {
+        char *end = NULL;
+        if (strncmp(e->d_name, "mmapq_cc_", 9) != 0) continue;
+        long pid = strtol(e->d_name + 9, &end, 10);
+        if (end == e->d_name + 9 || *end != '\0' || pid <= 0) continue;
+        if (kill((pid_t)pid, 0) == 0 || errno != ESRCH) continue;
+        char path[300];
+        snprintf(path, sizeof path, "/tmp/%s", e->d_name);
+        cc_rm_rf(path);
+    }
+    closedir(d);
+}
+
 int main(void)
 {
+    cc_sweep_stale_roots();
     snprintf(cc_root, sizeof cc_root, "/tmp/mmapq_cc_%ld", (long)getpid());
     UNITY_BEGIN();
     /* the named pins first (fast feedback), then the matrices; the two
