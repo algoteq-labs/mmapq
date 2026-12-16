@@ -181,6 +181,14 @@ check matters more than it looks: a defect that loses messages can leave the
 indices contiguous (later appends taking the lost entries' places), and only
 the per-writer sequences show it.
 
+Each message carries a header (writer, sequence), a middle and a trailer tag
+computed from writer and sequence. By default the middle is a fixed pattern
+per writer, built before the timed loop, so the figures measure the queue,
+not the payload generator. `--full-payload` makes the middle depend on the
+sequence as well, generated inside the timed loop: slower, but it also
+catches stale bytes left from an earlier message of the same writer. Use it
+to hunt corruption, not to quote throughput.
+
 ```bash
 # throughput: one, two and three writers on cores 5, 7, 9, the mappers on core 0
 bash scripts/multi_writer_bench.sh --mode append --ns "1 2 3" --cpus 5,7,9 --mapper-cpu 0

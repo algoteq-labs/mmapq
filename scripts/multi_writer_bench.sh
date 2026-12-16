@@ -51,9 +51,12 @@
 #                      ramp derives its own]
 #   --warmup W         warm-up messages per writer / producer
 #                      [selfloop 100000, rate 10000, append 100000]
-#   --size S           message bytes    [64; selfloop >= 16, rate >= 40, append >= 24]
+#   --size S           message bytes    [64; selfloop >= 16, rate >= 40, append >= 32]
 #   --region R         append: the queue's region size, a multiple of 32768
 #                      [4194304, the default]
+#   --full-payload     append: every message's middle bytes depend on its
+#                      sequence number (generated in the timed loop): slower,
+#                      for corruption hunting, not throughput figures
 #   --repeats R        repeats of the whole matrix                [3]
 #   --jitter "LIST"    selfloop: random spin of 0..J ns before each iteration
 #                      ["0 200"] (identical closed loops can fall into step;
@@ -79,7 +82,7 @@ export LC_ALL=C
 cd "$(dirname "$0")/.."
 
 MODE=selfloop; CPUS=""; MAPPER=-1; NS="1 2 3"; DIRS="${BENCH_DIR:-/tmp}"; ITERS=""; WARMUP=""
-SIZE=64; REPEATS=3; JITTER="0 200"; SYNC=""; OUT=./mwb-out-$(date +%Y%m%d-%H%M%S); REGION=""
+SIZE=64; REPEATS=3; JITTER="0 200"; SYNC=""; OUT=./mwb-out-$(date +%Y%m%d-%H%M%S); REGION=""; FULL=""
 PROFILES=()
 refuse() { echo "REFUSE: $*" >&2; exit 2; }
 while [ $# -gt 0 ]; do
@@ -98,7 +101,8 @@ while [ $# -gt 0 ]; do
         --out)        [ $# -ge 2 ] || refuse "--out needs a value"; OUT=$2; shift 2 ;;
         --region)     [ $# -ge 2 ] || refuse "--region needs a value"; REGION=$2; shift 2 ;;
         --sync)       SYNC="--sync"; shift ;;
-        -h|--help)    sed -n '2,76p' "$0"; exit 0 ;;
+        --full-payload) FULL="--full-payload"; shift ;;
+        -h|--help)    sed -n '2,79p' "$0"; exit 0 ;;
         *)            refuse "unknown argument $1 (see --help)" ;;
     esac
 done
@@ -115,6 +119,7 @@ case "$MODE" in
     *)        refuse "--mode is selfloop, rate or append" ;;
 esac
 [ -z "$REGION" ] || [ "$MODE" = append ] || refuse "--region is for --mode append"
+[ -z "$FULL" ] || [ "$MODE" = append ] || refuse "--full-payload is for --mode append"
 
 BIN=./multi_writer_bench
 [ -x "$BIN" ] || refuse "$BIN not found. Run: make multi_writer_bench"
@@ -224,13 +229,13 @@ if [ "$MODE" = selfloop ]; then
         done
     done
 elif [ "$MODE" = append ]; then
-    echo "== matrix: mode=append repeats=$REPEATS ns=[$NS] region=$REGION dirs=[$DIRS]"
+    echo "== matrix: mode=append repeats=$REPEATS ns=[$NS] region=$REGION payload=$([ -n "$FULL" ] && echo full || echo fixed) dirs=[$DIRS]"
     for ((r = 1; r <= REPEATS; r++)); do
         for n in $NS; do
             k=0
             for base in $DIRS; do
                 k=$((k + 1))
-                run "d$k" "$base" "r$r-n$n-d$k" --mode append --n "$n" --region "$REGION"
+                run "d$k" "$base" "r$r-n$n-d$k" --mode append --n "$n" --region "$REGION" $FULL
             done
         done
     done

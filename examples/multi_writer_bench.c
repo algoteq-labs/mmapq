@@ -62,6 +62,7 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/wait.h>
+#include <signal.h>
 #include <time.h>
 #include <unistd.h>
 #if defined(__x86_64__)
@@ -315,6 +316,108 @@ static void writer_main(Shared *sh, int w, int n, int cpu, int mapper_cpu, int u
     mmapq_indexed_queue_close(q);
     if (rt) { mmapq_runtime_close(rt); mmapq_runtime_destroy(rt); }
     _exit(c.errors ? 1 : 0);
+}
+
+/* ── Supervising the child processes (every mode) ───────────────────────────
+ *
+ * The parent forks the benchmark's processes, waits until they are all ready,
+ * releases them, and reaps them. A child can die before it reports ready (a
+ * SIGBUS while it maps the queue, say) or while others wait for it; a plain
+ * "wait for ready" or a blocking waitpid on each child in turn would then wait
+ * for ever. So: the ready wait also watches for a child that has ended, and
+ * gives up after start_s seconds; the reaping takes whichever child ends
+ * next, and once one has failed it sets *failed (the children check it and
+ * leave) and, after GRACE_S seconds, kills those still running. waitpid is
+ * retried on EINTR. A child FAILS if it is killed by a signal or exits 2 or
+ * more (a setup or run failure). Exit 1 is a child that finished and found
+ * verification errors: its results are in shared memory and the parent
+ * reports them, so exit 1 is not a failure here. */
+#define SUPERVISE_GRACE_S 5.0
+
+static double sup_now(void) { return (double)mmapq_monotonic_nanos() / 1e9; }
+static int sup_crashed(int st) { return WIFSIGNALED(st) || (WIFEXITED(st) && WEXITSTATUS(st) >= 2); }
+
+static void sup_note(pid_t pid, int st, const char *const *names, const pid_t *pids, int np)
+{
+    const char *who = "a process";
+    for (int i = 0; i < np; i++) if (pids[i] == pid) who = names[i];
+    if (WIFSIGNALED(st)) fprintf(stderr, "%s (pid %d) killed by signal %d\n", who, (int)pid, WTERMSIG(st));
+    else if (WIFEXITED(st) && WEXITSTATUS(st) >= 2) fprintf(stderr, "%s (pid %d) exited %d\n", who, (int)pid, WEXITSTATUS(st));
+}
+
+/* Returns 0 when *ready reached need; 1 if a child ended first or start_s passed
+ * (then *failed is set). done[i] marks children already reaped. */
+static int sup_wait_ready(atomic_int *ready, int need, atomic_int *failed, const pid_t *pids, int np,
+                          const char *const *names, int *done, int *bad, double start_s)
+{
+    double deadline = sup_now() + start_s;
+    while (atomic_load(ready) < need) {
+        if (atomic_load(failed)) return 1;
+        for (int i = 0; i < np; i++) {
+            if (done[i]) continue;
+            int st = 0;
+            pid_t r = waitpid(pids[i], &st, WNOHANG);
+            if (r == pids[i]) {
+                done[i] = 1;
+                sup_note(r, st, names, pids, np);
+                *bad = 1;
+                fprintf(stderr, "%s ended before every process was ready\n", names[i]);
+                atomic_store(failed, 1);
+                return 1;
+            }
+        }
+        if (sup_now() > deadline) {
+            fprintf(stderr, "not every process was ready within %.0f s\n", start_s);
+            atomic_store(failed, 1);
+            return 1;
+        }
+        struct timespec ts = {0, 1000000};
+        nanosleep(&ts, NULL);
+    }
+    return 0;
+}
+
+/* Reaps every child. Returns 1 if any crashed (or had to be killed) or bad was
+ * already set, else 0. */
+static int sup_reap(atomic_int *failed, const pid_t *pids, int np, const char *const *names, int *done, int bad)
+{
+    int left = 0;
+    for (int i = 0; i < np; i++) left += !done[i];
+    double kill_at = atomic_load(failed) ? sup_now() + SUPERVISE_GRACE_S : 0;
+    while (left > 0) {
+        int st = 0;
+        pid_t r = waitpid(-1, &st, kill_at > 0 ? WNOHANG : 0);
+        if (r < 0) {
+            if (errno == EINTR) continue;
+            if (errno == ECHILD) break;
+            perror("waitpid");
+            break;
+        }
+        if (r > 0) {
+            int idx = -1;
+            for (int i = 0; i < np; i++) if (pids[i] == r && !done[i]) idx = i;
+            if (idx < 0) continue;
+            done[idx] = 1;
+            left--;
+            if (sup_crashed(st)) {
+                bad = 1;
+                sup_note(r, st, names, pids, np);
+                atomic_store(failed, 1);
+                if (kill_at == 0) kill_at = sup_now() + SUPERVISE_GRACE_S;
+            }
+            continue;
+        }
+        if (kill_at > 0 && sup_now() > kill_at) {
+            for (int i = 0; i < np; i++)
+                if (!done[i]) { fprintf(stderr, "%s (pid %d) still running after a failure: killed\n", names[i], (int)pids[i]); kill(pids[i], SIGKILL); }
+            kill_at = 0;                 /* now wait (blocking) for the killed ones */
+            bad = 1;
+            continue;
+        }
+        struct timespec ts = {0, 1000000};
+        nanosleep(&ts, NULL);
+    }
+    return bad;
 }
 
 static int parse_cpus(const char *s, int *out, int max)
@@ -924,17 +1027,18 @@ static int rate_main(int argc, char **argv)
         if (p == 0) producer_main(sh, w, n, cpus[w], mapper_cpu, use_sync, dir, per_producer, warmup, size, &pr);
         pids[w] = p;
     }
-    while (atomic_load(&sh->ready) < n + 1 && !atomic_load(&sh->failed)) sched_yield();
+    char nbuf[MAX_WRITERS + 1][24];
+    const char *names[MAX_WRITERS + 1];
+    int done[MAX_WRITERS + 1] = {0}, bad = 0;
+    for (int w = 0; w <= n; w++) {
+        if (w < n) snprintf(nbuf[w], sizeof nbuf[w], "producer %d", w); else snprintf(nbuf[w], sizeof nbuf[w], "the consumer");
+        names[w] = nbuf[w];
+    }
+    sup_wait_ready(&sh->ready, n + 1, &sh->failed, pids, n + 1, names, done, &bad, 60.0);
     sh->t0 = (int64_t)mmapq_monotonic_nanos() + 2000000;   /* everyone starts 2 ms from now */
     if (!atomic_load(&sh->failed)) atomic_store(&sh->go, 1);
-
-    int bad = 0;
-    for (int w = 0; w <= n; w++) {
-        int stt = 0;
-        waitpid(pids[w], &stt, 0);
-        if (!WIFEXITED(stt) || WEXITSTATUS(stt) != 0) bad = 1;
-    }
-    if (atomic_load(&sh->failed)) { fprintf(stderr, "a producer or the consumer failed to start or run\n"); return 2; }
+    bad = sup_reap(&sh->failed, pids, n + 1, names, done, bad);
+    if (atomic_load(&sh->failed) || bad) { fprintf(stderr, "a producer or the consumer failed to start or run\n"); return 2; }
     if (!atomic_load(&sh->consumer_done)) { fprintf(stderr, "the consumer did not finish\n"); return 2; }
 
     printf("%-9s %10s %10s | %9s %9s %9s %9s %9s %9s | %8s %8s %8s\n", "producer", "req/s", "sent/s",
@@ -977,8 +1081,9 @@ static int rate_main(int argc, char **argv)
  * queue's files hardest: every writer's mapper grows the shared header file at
  * nearly the same moment.
  *
- *   multi_writer_bench --mode append --n N --dir D [--iters I] [--warmup W] [--size >=24]
- *                      [--region BYTES] [--cpus c0,..] [--mapper-cpu M] [--sync] [--label L]
+ *   multi_writer_bench --mode append --n N --dir D [--iters I] [--warmup W] [--size >=32]
+ *                      [--region BYTES] [--full-payload] [--cpus c0,..] [--mapper-cpu M]
+ *                      [--sync] [--label L]
  *
  * --region BYTES: the queue's region size (a multiple of 32768; the largest
  * file is 256 regions, as in the defaults). The default, 4 MB, grows the
@@ -989,18 +1094,30 @@ static int rate_main(int argc, char **argv)
  * timed (monotonic clock, two reads per writer). Throughput in all = all
  * measured messages / (last writer's end - first writer's start).
  *
+ * A message: a 24-byte header (writer, magic, sequence, size), a middle, and
+ * an 8-byte trailer tag computed from (writer, sequence). The middle is, by
+ * default, a fixed pattern per writer, built once before the timed loop, so a
+ * message costs a 24-byte header copy and an 8-byte store besides the append:
+ * throughput is the queue's, not the payload generator's. --full-payload makes
+ * the middle depend on the sequence too (a 64-bit generator seeded by writer
+ * and sequence, refilled for every message, inside the timed loop): slower,
+ * but it also catches stale middle bytes left from an earlier message of the
+ * same writer, which the fixed middle cannot. Use it for corruption hunting,
+ * not for throughput figures.
+ *
  * After every writer has exited, this process opens the queue again as a new
  * instance (synchronous mapping, a new poller) and reads everything back. It
  * checks: indices 0, 1, 2, ... with no gap; every message's magic, writer id
  * and length; each writer's sequence numbers 0, 1, 2, ... in order, none
- * missing or repeated; every payload byte; and the totals, per writer and in
- * all. Index continuity alone is not enough: a file cut back and grown again
+ * missing or repeated; every middle byte and the trailer tag; and the totals,
+ * per writer and in all. Index continuity alone is not enough: a file cut back and grown again
  * reads as free header slots, later appends take those indices again, and the
  * queue ends early with no gap — only the per-writer sequences show the lost
  * messages. Any failure: the first one is printed and the run exits 1.
  *
- * Self-check canary: build with -DMW_CANARY_SKIP_SEQ; writer 1 skips one
- * sequence number and the read-back must report it. */
+ * Self-check canaries: build with -DMW_CANARY_SKIP_SEQ (writer 1 skips one
+ * sequence number) or -DMW_CANARY_BAD_TAG (writer 1 writes one message with a
+ * wrong trailer tag); the read-back must report each. */
 
 #define AMSG_MAGIC 0x4D574141u   /* "MWAA" */
 
@@ -1023,9 +1140,34 @@ typedef struct {
     AWriter    w[MAX_WRITERS];
 } AShared;
 
-static inline uint8_t abyte(uint32_t w, uint64_t seq, int32_t j)
+#define ATAG_BYTES 8
+
+static inline uint64_t asplitmix(uint64_t *x)
 {
-    return (uint8_t)((seq * 131u + (uint64_t)w * 17u + (uint64_t)j * 29u) & 0xFFu);
+    uint64_t z = (*x += 0x9E3779B97F4A7C15ull);
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
+    return z ^ (z >> 31);
+}
+
+static inline uint64_t atag(uint32_t w, uint64_t seq)          /* the trailer */
+{
+    uint64_t x = ((uint64_t)w << 56) ^ seq ^ 0xA5A5000000000000ull;
+    return asplitmix(&x);
+}
+
+/* The middle, bytes [24, size - 8): fixed per writer (full == 0) or per writer
+ * and sequence (full == 1). */
+static void amiddle(uint8_t *msg, int size, uint32_t w, uint64_t seq, int full)
+{
+    uint64_t x = full ? (((uint64_t)w << 56) ^ (seq * 0x100000001B3ull) ^ 0x5151000000000000ull)
+                      : (((uint64_t)w << 56) ^ 0x3C3C000000000000ull);
+    int32_t end = size - ATAG_BYTES;
+    for (int32_t j = (int32_t)sizeof(AMsg); j < end; j += 8) {
+        uint64_t v = asplitmix(&x);
+        int32_t k = end - j < 8 ? end - j : 8;
+        memcpy(msg + j, &v, (size_t)k);
+    }
 }
 
 static void afail(AShared *sh, int w, const char *what, int rc)
@@ -1043,7 +1185,7 @@ static int append_open(const char *dir, int32_t region, MmapqRuntime *rt, MmapqI
 }
 
 static void append_writer(AShared *sh, int w, int cpu, int mapper_cpu, int use_sync, const char *dir,
-                          int64_t warmup, int64_t iters, int size, int32_t region)
+                          int64_t warmup, int64_t iters, int size, int32_t region, int full)
 {
     MmapqRuntime *rt = NULL;
     int rc;
@@ -1063,6 +1205,7 @@ static void append_writer(AShared *sh, int w, int cpu, int mapper_cpu, int use_s
     if ((rc = mmapq_indexed_queue_create_appender(q, &ap)) != 0) afail(sh, w, "create_appender", rc);
     uint8_t *msg = calloc(1, (size_t)size);
     if (!msg) afail(sh, w, "malloc", ENOMEM);
+    if (!full) amiddle(msg, size, (uint32_t)w, 0, 0);       /* built once, outside the timed loop */
 
     atomic_fetch_add(&sh->ready, 1);
     while (!atomic_load(&sh->go))
@@ -1078,7 +1221,12 @@ static void append_writer(AShared *sh, int w, int cpu, int mapper_cpu, int use_s
         if (w == 1 && k >= warmup + 1000) h.seq = (uint64_t)k + 1;   /* canary build: a gap the read-back must report */
 #endif
         memcpy(msg, &h, sizeof h);
-        for (int32_t j = (int32_t)sizeof h; j < size; j++) msg[j] = abyte((uint32_t)w, h.seq, j);
+        if (full) amiddle(msg, size, (uint32_t)w, h.seq, 1);
+        uint64_t tag = atag((uint32_t)w, h.seq);
+#ifdef MW_CANARY_BAD_TAG
+        if (w == 1 && k == warmup + 1000) tag ^= 1;      /* canary build: one bad tag the read-back must report */
+#endif
+        memcpy(msg + size - ATAG_BYTES, &tag, ATAG_BYTES);
         int64_t idx = mmapq_indexed_appender_append(ap, msg, size);
         if (idx < 0) afail(sh, w, "append", (int)idx);
         if ((k & 0xFFFF) == 0 && atomic_load(&sh->failed)) _exit(2);
@@ -1093,7 +1241,8 @@ static void append_writer(AShared *sh, int w, int cpu, int mapper_cpu, int use_s
 }
 
 typedef struct {
-    int      n, size;
+    int      n, size, full;
+    uint8_t *expect;                     /* scratch: the expected middle */
     int64_t  next_index;
     uint64_t next_seq[MAX_WRITERS];
     int64_t  errors;
@@ -1121,12 +1270,19 @@ static MmapqNextMove on_append_msg(int64_t index, uint8_t appender_id, const voi
                      h.seq > v->next_seq[h.writer] ? "messages missing" : "repeated or out of order");
         else {
             const uint8_t *b = (const uint8_t *)data;
-            for (int32_t j = (int32_t)sizeof h; j < length; j++)
-                if (b[j] != abyte(h.writer, h.seq, j)) {
-                    snprintf(e, sizeof e, "index %lld: writer %u sequence %llu: payload byte %d is wrong",
-                             (long long)index, h.writer, (unsigned long long)h.seq, j);
-                    break;
-                }
+            uint64_t tag;
+            memcpy(&tag, b + length - ATAG_BYTES, ATAG_BYTES);
+            amiddle(v->expect, length, h.writer, h.seq, v->full);
+            if (tag != atag(h.writer, h.seq))
+                snprintf(e, sizeof e, "index %lld: writer %u sequence %llu: trailer tag is wrong",
+                         (long long)index, h.writer, (unsigned long long)h.seq);
+            else
+                for (int32_t j = (int32_t)sizeof h; j < length - ATAG_BYTES; j++)
+                    if (b[j] != v->expect[j]) {
+                        snprintf(e, sizeof e, "index %lld: writer %u sequence %llu: payload byte %d is wrong",
+                                 (long long)index, h.writer, (unsigned long long)h.seq, j);
+                        break;
+                    }
         }
         if (h.magic == AMSG_MAGIC && h.writer < (uint32_t)v->n && h.seq >= v->next_seq[h.writer])
             v->next_seq[h.writer] = h.seq + 1;      /* resynchronise, so one fault is reported once */
@@ -1138,7 +1294,7 @@ static MmapqNextMove on_append_msg(int64_t index, uint8_t appender_id, const voi
 
 static int append_main(int argc, char **argv)
 {
-    int n = 1, size = 64, mapper_cpu = -1, use_sync = 0, ncpus = 0;
+    int n = 1, size = 64, mapper_cpu = -1, use_sync = 0, ncpus = 0, full = 0;
     int64_t iters = 10000000, warmup = 100000, region = MMAPQ_INDEXED_QUEUE_DEFAULT_REGION_SIZE;
     const char *dir = NULL, *label = "-";
     int cpus[MAX_WRITERS];
@@ -1151,6 +1307,7 @@ static int append_main(int argc, char **argv)
         else if (!strcmp(a, "--warmup") && v) { warmup = atoll(v); i++; }
         else if (!strcmp(a, "--size") && v) { size = atoi(v); i++; }
         else if (!strcmp(a, "--region") && v) { region = atoll(v); i++; }
+        else if (!strcmp(a, "--full-payload")) full = 1;
         else if (!strcmp(a, "--dir") && v) { dir = v; i++; }
         else if (!strcmp(a, "--cpus") && v) { ncpus = parse_cpus(v, cpus, MAX_WRITERS); i++; }
         else if (!strcmp(a, "--mapper-cpu") && v) { mapper_cpu = atoi(v); i++; }
@@ -1158,12 +1315,13 @@ static int append_main(int argc, char **argv)
         else if (!strcmp(a, "--sync")) use_sync = 1;
         else { fprintf(stderr, "unknown or incomplete argument: %s\n", a); return 2; }
     }
-    if (n < 1 || n > MAX_WRITERS || iters < 1 || warmup < 0 || size < (int)sizeof(AMsg) || !dir
+    if (n < 1 || n > MAX_WRITERS || iters < 1 || warmup < 0 || size < (int)sizeof(AMsg) + ATAG_BYTES || !dir
         || region < 32768 || region > (1 << 30) || region % 32768 != 0
         || (double)n * (double)(warmup + iters) > 2e9) {
         fprintf(stderr, "usage: multi_writer_bench --mode append --n 1..%d --dir D [--iters I] [--warmup W]"
-                        " [--size >=%d] [--region BYTES: a multiple of 32768] [--cpus c0,c1,..] [--mapper-cpu M]"
-                        " [--sync] [--label L] (at most 2e9 messages in all)\n", MAX_WRITERS, (int)sizeof(AMsg));
+                        " [--size >=%d] [--region BYTES: a multiple of 32768] [--full-payload] [--cpus c0,c1,..]"
+                        " [--mapper-cpu M] [--sync] [--label L] (at most 2e9 messages in all)\n", MAX_WRITERS,
+                        (int)sizeof(AMsg) + ATAG_BYTES);
         return 2;
     }
     if (ncpus < 0 || (ncpus > 0 && ncpus < n)) { fprintf(stderr, "--cpus must list at least --n cores\n"); return 2; }
@@ -1175,29 +1333,25 @@ static int append_main(int argc, char **argv)
     AShared *sh = mmap(NULL, sizeof(AShared), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
     if (sh == MAP_FAILED) { perror("mmap"); return 2; }
     memset(sh, 0, sizeof *sh);
-    printf("multi_writer_bench: mode=append n=%d iters=%lld warmup=%lld size=%d region=%lld dir=%s runtime=%s mapper_cpu=%d label=%s\n",
-           n, (long long)iters, (long long)warmup, size, (long long)region, dir, use_sync ? "sync" : "region_mapper",
-           mapper_cpu, label);
+    printf("multi_writer_bench: mode=append n=%d iters=%lld warmup=%lld size=%d region=%lld payload=%s dir=%s runtime=%s"
+           " mapper_cpu=%d label=%s\n", n, (long long)iters, (long long)warmup, size, (long long)region,
+           full ? "full" : "fixed", dir, use_sync ? "sync" : "region_mapper", mapper_cpu, label);
     fflush(stdout);
 
     pid_t pids[MAX_WRITERS];
     for (int w = 0; w < n; w++) {
         pid_t p = fork();
         if (p < 0) { perror("fork"); atomic_store(&sh->failed, 1); return 2; }
-        if (p == 0) append_writer(sh, w, cpus[w], mapper_cpu, use_sync, dir, warmup, iters, size, (int32_t)region);
+        if (p == 0) append_writer(sh, w, cpus[w], mapper_cpu, use_sync, dir, warmup, iters, size, (int32_t)region, full);
         pids[w] = p;
     }
-    while (atomic_load(&sh->ready) < n && !atomic_load(&sh->failed)) sched_yield();
+    char nbuf[MAX_WRITERS][24];
+    const char *names[MAX_WRITERS];
+    int done[MAX_WRITERS] = {0}, bad = 0;
+    for (int w = 0; w < n; w++) { snprintf(nbuf[w], sizeof nbuf[w], "writer %d", w); names[w] = nbuf[w]; }
+    sup_wait_ready(&sh->ready, n, &sh->failed, pids, n, names, done, &bad, 60.0);
     if (!atomic_load(&sh->failed)) atomic_store(&sh->go, 1);
-    int bad = 0;
-    for (int w = 0; w < n; w++) {
-        int st = 0;
-        waitpid(pids[w], &st, 0);
-        if (!WIFEXITED(st) || WEXITSTATUS(st) != 0) {
-            bad = 1;
-            if (WIFSIGNALED(st)) fprintf(stderr, "writer %d killed by signal %d\n", w, WTERMSIG(st));
-        }
-    }
+    bad = sup_reap(&sh->failed, pids, n, names, done, bad);
     if (atomic_load(&sh->failed) || bad) {
         fprintf(stderr, "%s\n", sh->first_error[0] ? sh->first_error : "a writer did not finish");
         printf("TOTAL label=%s mode=append n=%d tput=0 errors=1 status=FAIL\n", label, n);
@@ -1205,7 +1359,8 @@ static int append_main(int argc, char **argv)
     }
 
     /* ── read-back, as a new queue instance ── */
-    AVerify v = { .n = n, .size = size };
+    AVerify v = { .n = n, .size = size, .full = full, .expect = calloc(1, (size_t)size) };
+    if (!v.expect) { perror("calloc"); return 2; }
     MmapqIndexedQueue *q = NULL;
     MmapqIndexedPoller *po = NULL;
     int rc = append_open(dir, (int32_t)region, NULL, &q);
@@ -1252,8 +1407,8 @@ static int append_main(int argc, char **argv)
         printf("ARESULT label=%s n=%d writer=%d cpu=%d size=%d region=%lld msgs=%lld tput=%.0f\n", label, n, w, cpus[w],
                size, (long long)region, (long long)a->msgs, (double)a->msgs / ((double)(a->t_end - a->t_start) / 1e9));
     }
-    printf("TOTAL label=%s mode=append n=%d size=%d region=%lld tput=%.0f mbps=%.1f readback=%lld errors=%lld status=%s\n",
-           label, n, size, (long long)region, tput, tput * size / 1e6, (long long)v.next_index, (long long)v.errors, v.errors ? "FAIL" : "OK");
+    printf("TOTAL label=%s mode=append n=%d size=%d region=%lld payload=%s tput=%.0f mbps=%.1f readback=%lld errors=%lld status=%s\n",
+           label, n, size, (long long)region, full ? "full" : "fixed", tput, tput * size / 1e6, (long long)v.next_index, (long long)v.errors, v.errors ? "FAIL" : "OK");
     return v.errors ? 1 : 0;
 }
 
@@ -1418,16 +1573,14 @@ int main(int argc, char **argv)
         if (p == 0) writer_main(sh, w, n, cpus[w], mapper_cpu, use_sync, dir, warmup, iters, size, jitter_ns);
         pids[w] = p;
     }
-    while (atomic_load(&sh->ready) < n && !atomic_load(&sh->failed)) sched_yield();
+    char nbuf[MAX_WRITERS][24];
+    const char *names[MAX_WRITERS];
+    int done[MAX_WRITERS] = {0}, bad = 0;
+    for (int w = 0; w < n; w++) { snprintf(nbuf[w], sizeof nbuf[w], "writer %d", w); names[w] = nbuf[w]; }
+    sup_wait_ready(&sh->ready, n, &sh->failed, pids, n, names, done, &bad, 60.0);
     if (!atomic_load(&sh->failed)) atomic_store(&sh->go, 1);
-
-    int bad = 0;
-    for (int w = 0; w < n; w++) {
-        int st = 0;
-        waitpid(pids[w], &st, 0);
-        if (!WIFEXITED(st) || WEXITSTATUS(st) != 0) bad = 1;
-    }
-    if (atomic_load(&sh->failed)) { fprintf(stderr, "a writer failed to start or run\n"); return 2; }
+    bad = sup_reap(&sh->failed, pids, n, names, done, bad);
+    if (atomic_load(&sh->failed) || bad) { fprintf(stderr, "a writer failed to start or run\n"); return 2; }
 
     printf("%-6s %-4s %10s %10s %10s %10s %10s %10s | %10s %10s %10s %10s %10s %10s | %6s %s\n",
            "writer", "cpu", "app p50", "p90", "p99", "p99.9", "p99.99", "max",
