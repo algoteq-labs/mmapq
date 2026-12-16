@@ -117,8 +117,8 @@ static AppenderMeta *get_appender_meta_rc(MmapqIndexedBatchArchiver *a, uint8_t 
     return a->appender_metas[id];
 }
 
-/* The callers that only test for presence (the rollback after a successful
- * validation, the start-offset query, the listing's skip-a-lane rule). */
+/* The callers that only test for presence (the start-offset query, the
+ * listing's skip-a-lane rule). */
 static AppenderMeta *get_appender_meta(MmapqIndexedBatchArchiver *a, uint8_t id)
 {
     int rc;
@@ -208,9 +208,9 @@ int mmapq_indexed_batch_archiver_archivable_checked(MmapqIndexedBatchArchiver *a
 static void rollback_start_offsets(MmapqIndexedBatchArchiver *a, const int64_t *old)
 {
     for (int aid = 0; aid < MAX_APPENDERS; aid++) {
-        if (old[aid] == OFFSET_NOT_SET) continue;
-        appender_meta_start_offset_min(get_appender_meta(a, (uint8_t)aid),
-                                       old[aid]);
+        AppenderMeta *m = a->appender_metas[aid]; /* cached when old[] was set */
+        if (old[aid] == OFFSET_NOT_SET || m == NULL) continue;
+        appender_meta_start_offset_min(m, old[aid]);
     }
 }
 
