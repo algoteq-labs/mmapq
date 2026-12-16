@@ -23,7 +23,7 @@ jobs:
   mirrors:
     name: Mirrors (committed gitlinks)
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
     continue-on-error: ${{ !startsWith(github.ref, 'refs/tags/v') }}
     steps:
       - name: Checkout mmapq (SHA under test)
@@ -40,6 +40,7 @@ jobs:
           REF_NAME: ${{ github.ref_name }}
           HEAD_REF: ${{ github.head_ref }}
           BASE_REF: ${{ github.base_ref }}
+          SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
           if [ "$EVENT" = "pull_request" ]; then
@@ -58,6 +59,38 @@ jobs:
             done
             printf 'main\n'
           }
+          # A batch is pushed as three ci-check/** branches, mmapq first (each
+          # wrapper's own CI needs the new c/ commit to exist). This run starts
+          # at the mmapq push, so a wrapper branch may not exist yet, or may
+          # still hold an earlier round's gitlink. For a push to ci-check/**,
+          # wait (every 15 s, at most 5 min) until each wrapper's branch exists
+          # and its c gitlink is the commit under test; then compare. At the
+          # deadline, go on with what resolve() finds and say so.
+          gitlink() {   # gitlink <repo> <branch> -> the c gitlink of that branch's tip, or nothing
+            local d; d=$(mktemp -d)
+            git -C "$d" init -q
+            if git -C "$d" fetch -q --depth=1 "https://github.com/algoteq-labs/$1.git" "refs/heads/$2" 2>/dev/null; then
+              git -C "$d" ls-tree FETCH_HEAD c | awk '{print $3}'
+            fi
+            rm -rf "$d"
+          }
+          if [ "$EVENT" = "push" ] && [[ "$REF_NAME" == ci-check/* ]]; then
+            for repo in mmapq-rs mmapq-py; do
+              deadline=$(( $(date +%s) + 300 ))
+              while :; do
+                gl=$(gitlink "$repo" "$REF_NAME")
+                if [ "$gl" = "$SHA" ]; then
+                  echo "$repo $REF_NAME: c gitlink = $SHA"
+                  break
+                fi
+                if [ "$(date +%s)" -ge "$deadline" ]; then
+                  echo "::warning::$repo $REF_NAME: c gitlink is '${gl:-<no such branch>}', not $SHA, after 5 min; comparing with what is there"
+                  break
+                fi
+                sleep 15
+              done
+            done
+          fi
           echo "rs_ref=$(resolve mmapq-rs)" >> "$GITHUB_OUTPUT"
           echo "py_ref=$(resolve mmapq-py)" >> "$GITHUB_OUTPUT"
       - name: Checkout mmapq-rs (committed gitlink)
