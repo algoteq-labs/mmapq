@@ -190,6 +190,15 @@ uncommitted but the queue shows committed is reconciled as committed:
 never re-appended, never re-committed. `GWJOIN` reports the
 walked/reappended counts.
 
+The gap log itself is a text file the gateway appends to through stdio; a
+group of lines can be flushed in more than one write, so a kill can leave a
+partial last line. The next incarnation skips that line and cuts it off the
+file (back to the end of the last complete line) before appending, so the
+fragment cannot run into the next line and turn up as a corrupt line in the
+middle of the log at a later restart. `mktsim gwload <gap_log>` loads a log
+exactly as a restarting gateway does and prints what it holds (exit 2 if it
+is corrupt).
+
 Scenario hooks (deterministic crash windows, fired once per run on a
 counter — the correct result after them is PASS):
 `MKTSIM_GW_KILL_AFTER_APPEND=1` (SIGKILL right after `append_uncommitted`,

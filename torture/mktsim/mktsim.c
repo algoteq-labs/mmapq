@@ -1767,8 +1767,15 @@ static void *gw_grow(void *p, int *cap, int n, size_t sz)
     return p;
 }
 
-/* Replay the gap log. A final partial line (kill mid-write) is the file-level
- * torn tail: discarded. */
+/* Replay the gap log. A final partial line (a kill between two of the
+ * writes that flush a group of lines) is the file-level torn tail: it is
+ * discarded AND cut off the file, back to the end of the last complete line.
+ * Cutting matters: the caller then opens the log for appending, and a torn
+ * fragment left in place would run into the next line ("GAPAPPEND 12GAPLANE
+ * 44") and, at the following restart, no longer be the tail but a corrupt
+ * line in the middle. The gateway is the only writer of its log and the
+ * previous incarnation is dead when the next one loads it, so the cut is
+ * safe. */
 static int gw_load(const char *path, uint16_t gw, GwLog *L)
 {
     memset(L, 0, sizeof *L);
@@ -1777,9 +1784,12 @@ static int gw_load(const char *path, uint16_t gw, GwLog *L)
     if (!f) return 0;    /* no file: nothing was ever appended */
     int aid = -1, capc = 0, capd = 0;
     char line[256];
+    long good = 0;       /* file offset just past the last complete line */
+    int torn = 0;
     while (fgets(line, sizeof line, f)) {
         size_t n = strlen(line);
-        if (n == 0 || line[n - 1] != '\n') break;   /* torn tail line */
+        if (n == 0 || line[n - 1] != '\n') { torn = 1; break; }   /* torn tail line */
+        good = ftell(f);
         unsigned long long s; long long o; int v;
         if (sscanf(line, "GAPLANE %d", &v) == 1) {
             aid = v; L->last_aid = v;
@@ -1801,7 +1811,28 @@ static int gw_load(const char *path, uint16_t gw, GwLog *L)
         }
     }
     fclose(f);
+    if (torn) {
+        if (truncate(path, (off_t)good) != 0) {
+            fprintf(stderr, "gateway %u: gap log %s: cutting the torn tail at %ld failed: %s\n",
+                    gw, path, good, strerror(errno));
+            return 2;
+        }
+        fprintf(stderr, "gateway %u: gap log %s: torn tail cut at offset %ld\n", gw, path, good);
+    }
     return 0;
+}
+
+/* `mktsim gwload <gap_log>`: load a gap log exactly as a restarting gateway
+ * does (cutting a torn tail), and print what it holds. Exit 0, or 2 if the
+ * log is corrupt. For checking the torn-tail handling without a queue. */
+static int run_gwload(const char *path)
+{
+    GwLog L;
+    int rc = gw_load(path, 0, &L);
+    if (rc == 0)
+        printf("GWLOAD appends=%d commits=%d discards=%d last_lane=%d\n", L.napp, L.ncom, L.ndis, L.last_aid);
+    free(L.app); free(L.com); free(L.dis);
+    return rc;
 }
 
 static int gw_in_dis(const GwLog *L, int64_t off)
@@ -3371,13 +3402,16 @@ int main(int argc, char **argv)
         return run_exportimport(argv[2], argv[3], argv[4]);
     if (argc >= 4 && !strcmp(argv[1], "verify"))
         return run_verify(argv[2], argv[3], argc - 4, argv + 4);
+    if (argc >= 3 && !strcmp(argv[1], "gwload"))
+        return run_gwload(argv[2]);
     fprintf(stderr, "usage:\n  %s trader   <dir> <queue> <trader_id> <incarnation> <stopfile> [sync|async] [appender_id|-1] [batch 0|1] [archivable 0|1]\n"
                     "  %s gateway  <dir> <queue> <gateway_id> <incarnation> <stopfile> [sync|async] [appender_id|-1] [archivable 0|1]\n"
                     "  %s archiver <dir> <queue> <stopfile> [hand 0|1]\n"
                     "  %s snapshotter <dir> <queue> <stopfile> [hand 0|1] [--snap-every <N>]\n"
                     "  %s snapjoin <dir> <queue>\n"
                     "  %s exportimport <dir> <queue> <dstdir>\n"
-                    "  %s verify   <dir> <queue> [trader_log ...]\n",
-                    argv[0], argv[0], argv[0], argv[0], argv[0], argv[0], argv[0]);
+                    "  %s verify   <dir> <queue> [trader_log ...]\n"
+                    "  %s gwload   <gap_log>\n",
+                    argv[0], argv[0], argv[0], argv[0], argv[0], argv[0], argv[0], argv[0]);
     return 2;
 }
