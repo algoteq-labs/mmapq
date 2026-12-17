@@ -426,6 +426,11 @@ jobs:
       - name: Build mktsim
         working-directory: ${{ github.workspace }}/ws/mmapq
         run: make mktsim
+      - name: Check directory scans, gap logs and release controls
+        working-directory: ${{ github.workspace }}/ws/mmapq
+        run: |
+          python3 test/release_controls.py
+          bash test/archive_failure_probe.sh
       - name: Run torture short gate
         working-directory: ${{ github.workspace }}/ws/mmapq
         env:

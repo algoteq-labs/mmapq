@@ -193,7 +193,7 @@ check_readme() {
     echo "--- check_readme_examples: $readme ---"
 
     local block=0 lang="" src=""
-    while IFS= read -r line; do
+    while IFS= read -r line || [ -n "$line" ]; do
         if [ -n "$lang" ]; then
             # Inside a fenced block
             if [ "$line" = '```' ]; then
@@ -219,8 +219,13 @@ check_readme() {
         elif [[ "$line" =~ ^'```' ]]; then
             # Start of fenced block — extract language
             lang="${line#\`\`\`}"
+            lang=${lang:-plain}
         fi
     done < "$readme"
+    if [ -n "$lang" ]; then
+        echo "FAIL: unterminated $lang block $block in $readme" >&2
+        FAIL=$((FAIL + 1))
+    fi
 
     # Verify every include/… path mentioned in the README resolves against the
     # installed header set (16e path-resolution gate).

@@ -53,9 +53,14 @@ if [ "${1:-}" = "--linker" ]; then
         echo "ERROR: libmmapq.a not found. Run 'make' first." >&2
         exit 1
     fi
-    UNPREFIXED=$(nm -g --defined-only "$HERE/libmmapq.a" 2>/dev/null \
-        | awk '$2 == "T" {print $3}' \
-        | grep -v '^mmapq' || true)
+    if ! nm -g --defined-only "$HERE/libmmapq.a" > "$TMP_FFI" 2> "$TMP_CDEF" || [ -s "$TMP_CDEF" ]; then
+        cat "$TMP_CDEF" >&2
+        echo "FAIL: cannot inspect libmmapq.a" >&2
+        exit 1
+    fi
+    awk '$2 == "T" {print $3}' "$TMP_FFI" > "$TMP_CALLS"
+    [ -s "$TMP_CALLS" ] || { echo "FAIL: no text symbols" >&2; exit 1; }
+    UNPREFIXED=$(awk '!/^mmapq/' "$TMP_CALLS")
     if [ -n "$UNPREFIXED" ]; then
         echo "ERROR: unprefixed T symbols found:" >&2
         echo "$UNPREFIXED" >&2

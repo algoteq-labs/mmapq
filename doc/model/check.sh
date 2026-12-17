@@ -17,12 +17,7 @@ JAR=tla2tools.jar
 JAR_URL=https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar
 JAR_SHA=936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
 
-if [ ! -f "$JAR" ]; then
-    echo "downloading tla2tools 1.7.4 ..."
-    curl -fsSL -o "$JAR.tmp" "$JAR_URL"
-    mv "$JAR.tmp" "$JAR"
-fi
-echo "$JAR_SHA  $JAR" | sha256sum -c --quiet - || { echo "ERROR: $JAR checksum mismatch" >&2; exit 1; }
+
 
 # ── EXPECTED_VIOLATIONS: the invariant each expected-FAIL check must violate ──
 # Read before any TLC run, and fail closed: a new FAIL row cannot be added to
@@ -82,6 +77,22 @@ case "${1:-}" in
     *)       names=("$@"); max_speed=2 ;;
 esac
 
+invalid() { echo "ERROR: invalid selection: $*" >&2; exit 2; }
+if (( $# && ! ${#names[@]} )); then
+    [[ $# == 1 && -n "$1" ]] || invalid "$@"
+fi
+for row in "${names[@]}"; do
+    [[ "$row" =~ ^[a-zA-Z0-9_]+$ ]] && [[ -n "${exp_verdict[$row]+x}" ]] || invalid "$row"
+done
+
+if [ ! -f "$JAR" ]; then
+    echo "downloading tla2tools 1.7.4 ..."
+    curl -fsSL -o "$JAR.tmp" "$JAR_URL"
+    mv "$JAR.tmp" "$JAR"
+fi
+echo "$JAR_SHA  $JAR" | sha256sum -c --quiet - || { echo "ERROR: $JAR checksum mismatch" >&2; exit 1; }
+
+ran=0
 mkdir -p out
 fail=0
 while read -r name expected speed; do
@@ -91,6 +102,7 @@ while read -r name expected speed; do
     elif [ "$speed" -gt "$max_speed" ]; then
         continue
     fi
+    ran=$((ran + 1))
     log="out/$name.out"
     java -XX:+UseParallelGC -cp "$JAR" tlc2.TLC -deadlock -workers auto \
         -config "cfg/$name.cfg" -metadir "out/states/$name" MmapqArchive.tla > "$log" 2>&1 || true
@@ -118,4 +130,5 @@ while read -r name expected speed; do
     printf '%-28s expected %-4s got %-5s %-8s %s\n' "$name" "$expected" "$got" "$mark" "$detail"
     rm -rf "out/states/$name"
 done < cfg/EXPECTED
+(( ran )) || invalid "no rows executed"
 exit $fail

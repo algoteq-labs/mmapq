@@ -77,13 +77,13 @@ check_readme_pins() {
         return 1
     fi
     for f in "$r/mmapq-rs/README.md" "$r/mmapq-py/README.md"; do
-        refs=$(grep -noE 'github\.com/algoteq-labs/(mmapq|mmapq-rs|mmapq-py)/(blob|tree)/[^/)[:space:]]+/' "$f" || true)
+        refs=$(grep -noE 'github\.com/algoteq-labs/(mmapq|mmapq-rs|mmapq-py)/(blob|tree)/[^/)#?<>[:space:]]+' "$f" || true)
         n=$(printf '%s' "$refs" | grep -c . || true)
         if [ "$n" -eq 0 ]; then
             echo "ERROR: $f has no repository link (the pin pattern no longer matches the README)" >&2
             bad=1; continue
         fi
-        wrong=$(printf '%s\n' "$refs" | grep -vE "/(blob|tree)/$want/\$" || true)
+        wrong=$(printf '%s\n' "$refs" | awk -F/ -v ref="$want" '$NF != ref')
         if [ -n "$wrong" ]; then
             echo "ERROR: $f: links must point at '$want' ($kind version $base); run scripts/pin_readme_links.sh $want:" >&2
             printf '%s\n' "$wrong" | sed 's/^/  line /' >&2
@@ -131,6 +131,23 @@ self_test() {
     bash "$(dirname "$0")/pin_readme_links.sh" --root "$T/w" main >/dev/null; expect "pin_readme_links.sh main on a dev tree: pass" 0
     mk "$T/w" 0.2.2 0.2.2 0.2.2 main main
     bash "$(dirname "$0")/pin_readme_links.sh" --root "$T/w" v0.2.2 >/dev/null; expect "pin_readme_links.sh v0.2.2 on a release tree: pass" 0
+    local target wrong suffix file="$T/w/mmapq-rs/README.md"
+    for target in main v0.2.2; do
+        if [ "$target" = main ]; then
+            mk "$T/w" 0.2.2-dev 0.2.2.dev0 0.2.2-dev main main
+            wrong=v0.2.2
+        else
+            mk "$T/w" 0.2.2 0.2.2 0.2.2 v0.2.2 v0.2.2
+            wrong=main
+        fi
+        for suffix in '' '#section' '?plain=1'; do
+            echo "[root](https://github.com/algoteq-labs/mmapq/tree/$wrong$suffix)" >> "$file"
+            expect "refuse $wrong$suffix for $target" 1
+            bash "$(dirname "$0")/pin_readme_links.sh" --root "$T/w" "$target" >/dev/null || return 1
+            grep -Fxq "[root](https://github.com/algoteq-labs/mmapq/tree/$target$suffix)" "$file" || return 1
+            expect "accept $target$suffix" 0
+        done
+    done
     if [ "$fails" -eq 0 ]; then
         echo "PASS: README link-pin self-test ($cases cases)"
         return 0

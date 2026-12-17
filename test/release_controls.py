@@ -44,5 +44,30 @@ class Controls(unittest.TestCase):
         f.write_bytes(prefix + b"GAPAPPEND 1 64 8\nGAPUNCOMMITTED 1 64\nGAPEND\nGAPCOMMIT 1\n")
         self.assertIn(b"appends=1 commits=1 discards=0 last_lane=7", load(f, 0))
 
+    def test_nm(self):
+        (self.root / "scripts").mkdir()
+        gate = self.root / "scripts/api_surface.sh"
+        shutil.copy("scripts/api_surface.sh", gate)
+        for data in [b"not an archive", b"!<arch>\n"]:
+            (self.root / "libmmapq.a").write_bytes(data)
+            r = subprocess.run(["bash", gate, "--linker"], capture_output=True)
+            self.assertNotEqual(r.returncode, 0, r)
+
+    def test_fence(self):
+        doc = self.root / "README.md"
+        for close, expected in [("\n```", 0), ("", 1)]:
+            doc.write_text("```bash\necho ok\n```\n```c\nint x;" + close + "\n")
+            r = subprocess.run(["bash", "scripts/check_readme_examples.sh", doc], capture_output=True)
+            self.assertEqual(r.returncode, expected, r)
+            if expected:
+                self.assertIn(b"unterminated", r.stdout + r.stderr)
+
+    def test_model_names(self):
+        for args in [["no_such_row"], ["current", "no_such_row"], ["--quick", "typo"]]:
+            r = subprocess.run(["bash", "doc/model/check.sh", *args], capture_output=True, timeout=10)
+            self.assertEqual(r.returncode, 2, r)
+            self.assertIn(b"invalid selection", r.stderr)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

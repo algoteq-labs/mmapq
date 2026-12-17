@@ -29,7 +29,7 @@ case "$REF" in
     *) echo "usage: $0 [--root DIR] main|vX.Y.Z" >&2; exit 2 ;;
 esac
 
-LINK_RE='(https://github\.com/algoteq-labs/(mmapq|mmapq-rs|mmapq-py)/(blob|tree)/)[^/)[:space:]]+/'
+LINK_RE='(https://github\.com/algoteq-labs/(mmapq|mmapq-rs|mmapq-py)/(blob|tree)/)[^/)#?<>[:space:]]+'
 rc=0
 for f in "$ROOT/mmapq-rs/README.md" "$ROOT/mmapq-py/README.md"; do
     if [ ! -f "$f" ]; then
@@ -39,8 +39,8 @@ for f in "$ROOT/mmapq-rs/README.md" "$ROOT/mmapq-py/README.md"; do
     if [ "$total" -eq 0 ]; then
         echo "ERROR: $f has no repository link to pin" >&2; rc=1; continue
     fi
-    changed=$(grep -oE "$LINK_RE" "$f" | grep -vcE "/(blob|tree)/$REF/\$" || true)
-    sed -E -i "s#$LINK_RE#\\1$REF/#g" "$f"
+    changed=$(grep -oE "$LINK_RE" "$f" | awk -F/ -v ref="$REF" '$NF != ref {n++} END {print n+0}')
+    sed -E -i "s~$LINK_RE~\\1$REF~g" "$f"
     echo "OK   ${f#$ROOT/}: $total links at $REF ($changed rewritten)"
 done
 exit "$rc"
