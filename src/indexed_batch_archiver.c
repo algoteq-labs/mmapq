@@ -587,6 +587,7 @@ static int archivable_files_locked(
     int64_t lane_intent[MAX_APPENDERS];
     int     n_lanes = mmapqi_queue_files_get_appender_ids(
         a->directory, a->queue_name, lane_ids, MAX_APPENDERS);
+    if (n_lanes < 0) return n_lanes;
     for (int k = 0; k < n_lanes; k++) {
         AppenderMeta *am = get_appender_meta(a, lane_ids[k]);
         if (!am) { lane_so[k] = OFFSET_NOT_SET; continue; }

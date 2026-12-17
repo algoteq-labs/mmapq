@@ -18,6 +18,24 @@ int mmapqi_queue_file_exists(const char *path)
     return stat(path, &st) == 0;
 }
 
+/* Parse exactly the unsigned decimal spelling written by the queue.
+ * Check the bound before multiplying, even for arbitrary directory names. */
+static int scan_decimal(const char **cursor, int64_t limit, int64_t *out)
+{
+    const char *p = *cursor;
+    if (*p < '0' || *p > '9') return 0;
+    if (*p == '0' && p[1] >= '0' && p[1] <= '9') return 0;
+    int64_t v = 0;
+    do {
+        int digit = *p++ - '0';
+        if (v > (limit - digit) / 10) return 0;
+        v = v * 10 + digit;
+    } while (*p >= '0' && *p <= '9');
+    *cursor = p;
+    *out = v;
+    return 1;
+}
+
 /* ── Appender ID discovery ───────────────────────────────────────────────── */
 
 int mmapqi_queue_files_get_appender_ids(
@@ -30,16 +48,24 @@ int mmapqi_queue_files_get_appender_ids(
     snprintf(dir_path, sizeof(dir_path), "%s/%s", directory, queue_name);
 
     DIR *d = opendir(dir_path);
-    if (!d) return 0;
+    if (!d) return errno == ENOENT ? 0 : MMAPQ_EIO;
 
     int count = 0;
-    struct dirent *entry;
-    while ((entry = readdir(d)) != NULL && count < max_ids) {
-        unsigned int id;
-        if (sscanf(entry->d_name, "appender_meta_%u", &id) == 1 && id < 256)
+    while (count < max_ids) {
+        errno = 0;
+        struct dirent *entry = readdir(d);
+        if (!entry) {
+            if (errno) count = MMAPQ_EIO;
+            break;
+        }
+        const char *p = entry->d_name;
+        if (strncmp(p, "appender_meta_", 14) != 0) continue;
+        p += 14;
+        int64_t id;
+        if (scan_decimal(&p, UINT8_MAX, &id) && !*p)
             ids[count++] = (uint8_t)id;
     }
-    closedir(d);
+    if (closedir(d) != 0) return MMAPQ_EIO;
     return count;
 }
 
@@ -123,31 +149,32 @@ int mmapqi_queue_files_scan(const char *directory, const char *queue_name,
     if (d == NULL) return errno == ENOENT ? 0 : MMAPQ_EIO;
 
     int hcap = 0, pcap = 0, rc = 0;
-    struct dirent *entry;
-    errno = 0;
-    while ((entry = readdir(d)) != NULL) {
-        char canon[64];
-        long n;
-        unsigned int id;
-        if (sscanf(entry->d_name, "header_%ld", &n) == 1 && n >= 0) {
-            snprintf(canon, sizeof(canon), "header_%ld", n);
-            if (strcmp(canon, entry->d_name) != 0) continue;
-            int64_t v = (int64_t)n;
+    for (;;) {
+        errno = 0;
+        struct dirent *entry = readdir(d);
+        if (!entry) {
+            if (errno) rc = MMAPQ_EIO;
+            break;
+        }
+        const char *p = entry->d_name;
+        int64_t n, id;
+        if (strncmp(p, "header_", 7) == 0) {
+            p += 7;
+            if (!scan_decimal(&p, INT64_MAX, &n) || *p) continue;
             rc = grow_push((void **)&out->headers, &out->n_headers, &hcap,
-                           sizeof v, &v);
-        } else if (sscanf(entry->d_name, "payload_%u_%ld", &id, &n) == 2
-                   && id < 256 && n >= 0) {
-            snprintf(canon, sizeof(canon), "payload_%u_%ld", id, n);
-            if (strcmp(canon, entry->d_name) != 0) continue;
-            QueuePayloadFile v = { (uint8_t)id, (int64_t)n };
+                           sizeof n, &n);
+        } else if (strncmp(p, "payload_", 8) == 0) {
+            p += 8;
+            if (!scan_decimal(&p, UINT8_MAX, &id) || *p != '_') continue;
+            ++p;
+            if (!scan_decimal(&p, INT64_MAX, &n) || *p) continue;
+            QueuePayloadFile v = { (uint8_t)id, n };
             rc = grow_push((void **)&out->payloads, &out->n_payloads, &pcap,
                            sizeof v, &v);
         }
         if (rc != 0) break;
-        errno = 0;
     }
-    if (rc == 0 && errno != 0) rc = MMAPQ_EIO;   /* readdir failed */
-    closedir(d);
+    if (closedir(d) != 0 && rc == 0) rc = MMAPQ_EIO;
     if (rc != 0) {
         mmapqi_queue_files_scan_free(out);
         return rc;

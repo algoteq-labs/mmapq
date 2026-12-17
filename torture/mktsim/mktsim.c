@@ -1767,6 +1767,23 @@ static void *gw_grow(void *p, int *cap, int n, size_t sz)
     return p;
 }
 
+/* Every gap-log field is an unsigned decimal value on disk. Require
+ * exactly one separator and a value in range before narrowing it. */
+static int gw_number(const char **cursor, uint64_t limit, uint64_t *out)
+{
+    const char *p = *cursor;
+    if (*p++ != ' ' || *p < '0' || *p > '9') return 0;
+    uint64_t n = 0;
+    do {
+        unsigned digit = (unsigned)(*p++ - '0');
+        if (n > (limit - digit) / 10) return 0;
+        n = 10 * n + digit;
+    } while (*p >= '0' && *p <= '9');
+    *cursor = p;
+    *out = n;
+    return 1;
+}
+
 /* Replay the gap log. A final partial line (a kill between two of the
  * writes that flush a group of lines) is the file-level torn tail: it is
  * discarded AND cut off the file, back to the end of the last complete line.
@@ -1781,36 +1798,62 @@ static int gw_load(const char *path, uint16_t gw, GwLog *L)
     memset(L, 0, sizeof *L);
     L->last_aid = -1;
     FILE *f = fopen(path, "r");
-    if (!f) return 0;    /* no file: nothing was ever appended */
+    if (!f) {
+        if (errno == ENOENT) return 0;
+        fprintf(stderr, "gateway %u: cannot open gap log %s: %s\n", gw, path, strerror(errno));
+        return 2;
+    }
     int aid = -1, capc = 0, capd = 0;
     char line[256];
-    long good = 0;       /* file offset just past the last complete line */
-    int torn = 0;
-    while (fgets(line, sizeof line, f)) {
-        size_t n = strlen(line);
-        if (n == 0 || line[n - 1] != '\n') { torn = 1; break; }   /* torn tail line */
-        good = ftell(f);
-        unsigned long long s; long long o; int v;
-        if (sscanf(line, "GAPLANE %d", &v) == 1) {
-            aid = v; L->last_aid = v;
-        } else if (sscanf(line, "GAPAPPEND %llu %lld %d", &s, &o, &v) == 3) {
+    off_t good = 0;
+    size_t used = 0;
+    int ch;
+    while ((ch = getc(f)) != EOF) {
+        /* A complete valid record is far shorter than the buffer. Only
+         * an actual EOF can justify cutting a partial record. */
+        if (ch == 0 || used == sizeof line - 1) goto corrupt;
+        if (ch != '\n') { line[used++] = (char)ch; continue; }
+        line[used] = 0;
+        good += (off_t)used + 1;
+        used = 0;
+        uint64_t seq, off, value;
+        const char *p = line;
+        if (!strncmp(line, "GAPLANE", 7)) {
+            p += 7;
+            if (!gw_number(&p, UINT8_MAX, &value) || *p) goto corrupt;
+            aid = (int)value;
+            L->last_aid = aid;
+        } else if (!strncmp(line, "GAPAPPEND", 9)) {
+            p += 9;
+            if (!gw_number(&p, UINT64_MAX, &seq) || !gw_number(&p, INT64_MAX, &off)
+                || !gw_number(&p, INT32_MAX, &value) || !value || *p) goto corrupt;
             L->app = gw_grow(L->app, &L->capa, L->napp, sizeof *L->app);
-            L->app[L->napp++] = (GwRec){ s, o, v, aid };
-        } else if (sscanf(line, "GAPCOMMIT %llu", &s) == 1) {
+            L->app[L->napp++] = (GwRec){ seq, (int64_t)off, (int)value, aid };
+        } else if (!strncmp(line, "GAPCOMMIT", 9)) {
+            p += 9;
+            if (!gw_number(&p, UINT64_MAX, &seq) || *p) goto corrupt;
             L->com = gw_grow(L->com, &capc, L->ncom, sizeof *L->com);
-            L->com[L->ncom++] = s;
-        } else if (sscanf(line, "GAPDISCARD %llu %lld", &s, &o) == 2) {
+            L->com[L->ncom++] = seq;
+        } else if (!strncmp(line, "GAPDISCARD", 10)) {
+            p += 10;
+            if (!gw_number(&p, UINT64_MAX, &seq) || !gw_number(&p, INT64_MAX, &off) || *p)
+                goto corrupt;
             L->dis = gw_grow(L->dis, &capd, L->ndis, sizeof *L->dis);
-            L->dis[L->ndis++] = o;
-        } else if (!strncmp(line, "GAPUNCOMMITTED", 14) || !strncmp(line, "GAPEND", 6)) {
-            /* snapshot lines: the record; the event stream is authoritative */
-        } else {
-            fprintf(stderr, "gateway %u: gap log %s corrupt: %s", gw, path, line);
-            fclose(f);
-            return 2;
+            L->dis[L->ndis++] = (int64_t)off;
+        } else if (!strncmp(line, "GAPUNCOMMITTED", 14)) {
+            p += 14;
+            if (!gw_number(&p, UINT64_MAX, &seq) || !gw_number(&p, INT64_MAX, &off) || *p)
+                goto corrupt;
+        } else if (strcmp(line, "GAPEND") != 0) {
+            goto corrupt;
         }
     }
-    fclose(f);
+    int failed = ferror(f) || !feof(f);
+    if (fclose(f) != 0 || failed) {
+        fprintf(stderr, "gateway %u: cannot read gap log %s\n", gw, path);
+        return 2;
+    }
+    int torn = used != 0;
     if (torn) {
         if (truncate(path, (off_t)good) != 0) {
             fprintf(stderr, "gateway %u: gap log %s: cutting the torn tail at %ld failed: %s\n",
@@ -1820,6 +1863,11 @@ static int gw_load(const char *path, uint16_t gw, GwLog *L)
         fprintf(stderr, "gateway %u: gap log %s: torn tail cut at offset %ld\n", gw, path, good);
     }
     return 0;
+
+corrupt:
+    fprintf(stderr, "gateway %u: gap log %s corrupt\n", gw, path);
+    fclose(f);
+    return 2;
 }
 
 /* `mktsim gwload <gap_log>`: load a gap log exactly as a restarting gateway

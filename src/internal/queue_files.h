@@ -28,7 +28,7 @@ int mmapqi_queue_file_exists(const char *path);
  * queue_name: queue name
  * ids:       caller-allocated array to populate (capacity max_ids)
  * max_ids:   capacity of @p ids
- * Returns: number of IDs written
+ * Returns: number of IDs written, or MMAPQ_EIO on directory failure
  */
 int mmapqi_queue_files_get_appender_ids(
     const char *directory,
@@ -71,10 +71,10 @@ typedef struct {
 /**
  * Every header and payload file present in the queue directory, from one
  * readdir pass. Only canonical names count (`header_<n>`,
- * `payload_<lane>_<n>`, exactly as the library writes them), so the result
- * is the set a stat of each candidate name would find, without stat'ing
- * from file 0 up (the listing used to stat every index from 0, which never
- * finished at a large legal start_index).
+ * `payload_<lane>_<n>`, exactly as the library writes them). This is a
+ * name scan, not a stat of each target. Queue files must be ordinary files
+ * created by the library. A dangling symlink with a canonical name is
+ * still a directory entry.
  *
  * headers:  ascending.  payloads: ascending by lane, then index.
  */

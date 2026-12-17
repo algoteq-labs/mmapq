@@ -581,6 +581,7 @@ static int archivable_files_locked(
     if (!queue_meta_fixed_size_8bytes(m)) {
         n_lanes = mmapqi_queue_files_get_appender_ids(
             a->directory, a->queue_name, lane_ids, MAX_APPENDERS);
+        if (n_lanes < 0) return n_lanes;
         for (int k = 0; k < n_lanes; k++) {
             AppenderMeta *am = get_appender_meta(a, lane_ids[k]);
             if (!am) { lane_so[k] = OFFSET_NOT_SET; continue; }
@@ -889,10 +890,9 @@ int mmapq_indexed_archiver_print_summary(MmapqIndexedArchiver *a, char *sb, int 
         APPEND("  (the queue directory could not be listed)\n");
     for (int j = 0; j < fs.n_headers; j++) {
         int64_t fi = fs.headers[j];
-        if (fi * headers_in_file > last_index) break;   /* ascending */
+        if (last_index < 0 || fi > last_index / headers_in_file) break;   /* ascending */
         int64_t s = fi * headers_in_file;
-        int64_t e = (fi + 1) * headers_in_file - 1;
-        if (e > last_index) e = last_index;
+        int64_t e = last_index - s < headers_in_file ? last_index : s + (headers_in_file - 1);
         APPEND("  header_%ld: [%ld, %ld]\n", (long)fi, (long)s, (long)e);
     }
     mmapqi_queue_files_scan_free(&fs);
@@ -902,6 +902,7 @@ int mmapq_indexed_archiver_print_summary(MmapqIndexedArchiver *a, char *sb, int 
         uint8_t ids[MAX_APPENDERS];
         int n_ids = mmapqi_queue_files_get_appender_ids(
             a->directory, a->queue_name, ids, MAX_APPENDERS);
+        if (n_ids < 0) APPEND("  (the queue directory could not be listed)\n");
         for (int k = 0; k < n_ids; k++) {
             APPEND("  Appender %u:\n", (unsigned)ids[k]);
             /* Directory scan, not a 0..N walk: after a reclamation removed
