@@ -1,8 +1,9 @@
 # 1. Concepts
 
 Terms below are defined once in the [glossary](../reference/glossary.md);
-this chapter shows how they fit together. A visual walk-through:
-[Core Concepts](https://claude.ai/artifact/WdWRfGy7Q8VkRsLYcoKDSD).
+this chapter shows how they fit together. [Interactive visual · Core Concepts](https://mmapq.com/#how-it-works)
+is external and follows the current project site. This chapter stands on
+its own and stays with the version you are reading.
 
 ## Lanes and the header lane
 
@@ -39,13 +40,13 @@ advancing a cursor.
 ## Ordering
 
 Index order is commit order: the header lane is the single ordered history,
-no matter how many writers race to append. Up to 256 appenders coexist with
-minimal contention because each writes its own lane, and the vertical-walk
-layout of the header lane (consecutive indices 512 bytes apart across 64
-sectors) keeps concurrent CAS operations off each other's cache lines.
-Resequenced commits — payloads written in one order and committed in
-another — are a first-class pattern: see
-[chapter 4](04-resequenced-commits.md).
+no matter how many writers race to append. Each of the 256 writer IDs owns a payload lane.
+Closing the appender releases its ID. After a crash, follow the
+[restart procedure](05-crash-and-restart.md)
+before reusing the lane. The vertical walk places consecutive header
+indices 512 bytes apart across 64 sectors. Writers racing for the same
+index still contend on that slot. For publishing in a different order
+from the payload writes, see [chapter 4](04-resequenced-commits.md).
 
 ## What's on disk
 

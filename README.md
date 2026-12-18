@@ -23,14 +23,19 @@ single atomic CAS. The claim is the commit.
 
 ## What you get
 
-- **~280 ns median round-trip** between two processes on isolated cores
-  (measured 2026-06-24, commit `d3cfb28`; refreshed at the release gate;
-  [tables](doc/guide/08-performance-and-tuning.md))
+- **269.5 ns median single-message round trip** between two processes on
+  isolated cores, with 64-byte messages and asynchronous mapping
+  (18 December 2026, `8e5736c`, [setup and results](doc/guide/08-performance-and-tuning.md#benchmarks))
+- **31.77 million appends/s** with one writer on tmpfs and 64-byte messages,
+  measured without a concurrent reader on 18 December 2026 (`8e5736c`). See the
+  [one- to three-writer results, build details and command](doc/guide/08-performance-and-tuning.md#append-throughput).
 - **Indexed and replayable** — every message is addressable by index;
   readers can seek, tail, or re-read from zero. Replay is the same
   mechanism as recovery and replication
-- **Up to 256 concurrent writers**, lock-free, one atomic commit per
-  message — no committed message is ever torn or partial
+- **256 writer IDs per queue** across its lifetime. A clean close releases
+  the ID for reuse. A crashed writer keeps its ID until an operator releases
+  it. Reusing an ID rejoins its lane, including any uncommitted records.
+  Writers publish each message with one atomic commit.
 - **Batch queues with atomic multi-message commit** — append N messages,
   commit once; consumers never observe a partial batch. A transaction
   boundary, designed for command → event-batch architectures
@@ -70,6 +75,8 @@ replay-based testing and debugging.
 fabric, a full application framework, durability through power loss, or
 Windows/macOS. The honest list, with every limit stated, is
 [chapter 9 of the guide](doc/guide/09-trade-offs-and-limits.md).
+
+Start with [chapter 1 of the user guide](doc/guide/01-concepts.md) for lanes, indices and queue files.
 
 ## Quick start: single-message
 

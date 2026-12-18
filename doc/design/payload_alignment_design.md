@@ -3,7 +3,7 @@
 **Status:** Approved design (revised for 0.2.1 to match the code; batch lanes included)
 **Scope:** C / Rust / Python interoperability over the operational queue file format, for
 both queue types (single-message and batch)
-**Java:** not covered — Java-written queues are refused at open in 0.2.0 (schema_version 1); Java support is planned at schema 2.
+**Java:** not covered — Java-written queues are refused at open in 0.2.x (schema_version 1); Java support is planned at schema 2.
 **Audience:** Implementers across all supported language bindings, and application authors
 writing payload codecs
 

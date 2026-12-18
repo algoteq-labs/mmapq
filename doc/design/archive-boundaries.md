@@ -107,7 +107,7 @@ re-check lowers `start_offset` to 0:
   `INITIAL_PAYLOAD_POSITION`) means the file predates the field; the
   iterator factory refuses with `MMAPQ_ECORRUPT`. Queues created before
   0.2.0 must be recreated.
-- **Java:** mixed C/Java access is not supported in 0.2.0 — 0.2.0 refuses
+- **Java:** mixed C/Java access is not supported in 0.2.x — 0.2.x refuses
   Java-written queues at open (schema_version 1), and Java does not yet
   follow the 0.2.0 protocol: a Java archiver does not maintain
   `archive_offset`, so a queue created by C but archived by Java keeps a

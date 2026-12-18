@@ -24,44 +24,27 @@ mapper thread. (Why: the Anti-Pattern Ledger in the
 
 ## Benchmarks
 
-*Measured 2026-12-02 (0.2.1, commit `3e976c3` — code-identical to the
-release apart from the version string), Intel i7-11800H,
-isolcpus 5,7,9, configured as below. Each figure is the median of 6 runs.*
+We measured the C and Rust 0.2.2 release candidates (`8e5736c` and `7664465`) on 18 December 2026 on an Intel Core i7-11800H running Linux 6.8.0-155. Each column shows round trips between two processes using asynchronous mapping. Each figure is the median of six per-run results. Each run used 100,000 warm-up iterations followed by 20 million measured round trips with 64-byte messages.
 
-Single-message queue — roundtrip to echo server in external process,
-async mapping, 20M iterations:
+| Metric | C single | C batch | Rust single | Rust batch |
+|---|---:|---:|---:|---:|
+| Minimum | 179.5 ns | 224.5 ns | 179 ns | 220.5 ns |
+| P50 | 269.5 ns | 279 ns | 271 ns | 273 ns |
+| P90 | 315 ns | 341.5 ns | 317.5 ns | 331.5 ns |
+| P95 | 327 ns | 365 ns | 329 ns | 356.5 ns |
+| P99 | 377 ns | 421.5 ns | 372.5 ns | 424.5 ns |
+| P99.9 | 1,577.5 ns | 1,422.5 ns | 1,551 ns | 1,645.5 ns |
+| P99.99 | 8,228.5 ns | 5,601 ns | 7,643.5 ns | 8,116.5 ns |
+| P99.999 | 15,024.5 ns | 14,729 ns | 14,949 ns | 15,004.5 ns |
+| Closed-loop round trips/s | 3.36 million | 3.13 million | 3.34 million | 3.23 million |
 
-| Percentile | C (this library) |
-|:-----------|------------------:|
-| min (p0)   |        **184 ns** |
-| p50        |        **284 ns** |
-| p90        |        **332 ns** |
-| p99        |        **389 ns** |
-| p99.9      |       **1705 ns** |
-| p99.99     |       **8461 ns** |
-| p99.999    |      **15454 ns** |
-| round trips/sec (closed loop) | **3.2 M** |
+The client waits for each reply before sending the next request. The rate measures completed round trips per second of elapsed time, including loop overhead. Use the append benchmark to measure how quickly writers can feed a queue without waiting for replies.
 
-Batch queue — roundtrip to echo server in external process, async
-mapping, 20M iterations:
+To reproduce the setup, run the full benchmark scripts with their defaults. The client, server and client mapper ran on isolated logical CPUs 5, 7 and 9 respectively, with the performance governor and turbo enabled. The server mapper used the default setting of `-1`. The queue directory was `/tmp`. We paused for 10 seconds before each script run without waiting for a temperature threshold.
 
-| Percentile |  C (this library) |
-|:-----------|------------------:|
-| min (p0)   |        **225 ns** |
-| p50        |        **281 ns** |
-| p90        |        **344 ns** |
-| p95        |        **367 ns** |
-| p99        |        **425 ns** |
-| p99.9      |       **1629 ns** |
-| p99.99     |       **6477 ns** |
-| p99.999    |      **14847 ns** |
-| round trips/sec (closed loop) | **3.1 M** |
-
-The round-trips row is iterations divided by the wall-clock time of the
-measured loop, which has one round trip in flight at a time — roughly
-1 / mean round-trip latency (the loop's own per-iteration cost is
-included). It is not the queue's capacity: a writer that does not wait
-for a reply is not bounded by it.
+With synchronous mapping the C single-message median fell to 253 ns,
+but P99.999 rose from 15.02 µs to 4.38 ms. For workloads sensitive to
+rare stalls, compare the tail as well as the median.
 
 ## The benchmark method
 
@@ -81,24 +64,24 @@ Or run individual configurations manually:
 # Single-message, internal server
 rm -rf /tmp/request /tmp/response
 sleep 3
-./latency_bench 20000000 1000 64 5 7 9
+./latency_bench 20000000 100000 64 5 7 9
 
 # Single-message, external server
 rm -rf /tmp/request /tmp/response
 sleep 3
-./echo_server /tmp request response 7 9 &
-./latency_bench 20000000 1000 64 5 7 9 --external
+./echo_server /tmp request response 7 -1 &
+./latency_bench 20000000 100000 64 5 7 9 --external
 
 # Batch queue, internal server
 rm -rf /tmp/request /tmp/response
 sleep 3
-./batch_latency_bench 20000000 1000 64 5 7 9
+./batch_latency_bench 20000000 100000 64 5 7 9
 
 # Batch queue, external server
 rm -rf /tmp/request /tmp/response
 sleep 3
-./batch_echo_server /tmp request response 7 9 &
-./batch_latency_bench 20000000 1000 64 5 7 9 --external
+./batch_echo_server /tmp request response 7 -1 &
+./batch_latency_bench 20000000 100000 64 5 7 9 --external
 ```
 
 Arguments: `<iterations> <warmup> <msg_size> <client_cpu> <server_cpu> <mapper_cpu>`
@@ -115,7 +98,7 @@ another filesystem to compare them.
 ### Several writers on one queue
 
 The benchmarks above have one writer per queue. `scripts/multi_writer_bench.sh`
-measures several writer processes appending to the same queue. Each writer
+measures several writer processes appending to the same queue. In the default mode, each writer
 appends a message carrying its id and sequence number, then polls the queue
 until its own message comes back, reading the other writers' messages on the
 way. One writer is the uncontended baseline; two or more add the race for the
@@ -171,6 +154,42 @@ time by spinning, never by sleeping, so give every producer and the consumer
 a core of its own: with fewer cores than busy processes the results measure
 the scheduler, and the script warns about it.
 
+#### Running a constant-rate sweep
+
+Use this command to compare one and two producers at the same rate per
+producer. With `--cpus 5,7,9`, one producer runs on CPU 5 and the consumer
+on CPU 7. With two producers, they run on CPUs 5 and 7 and the consumer
+runs on CPU 9. The example pins all background mappers to CPU 0.
+Choose CPU numbers for your host. Check which logical CPUs share a
+physical core with `lscpu -e=CPU,CORE,SOCKET`.
+
+```bash
+make multi_writer_bench && \
+bash scripts/multi_writer_bench.sh --mode rate --ns "1 2" \
+    --cpus 5,7,9 --mapper-cpu 0 --dirs "/dev/shm /tmp" \
+    --size 64 --iters 5000000 --warmup 100000 --repeats 5 \
+    --profile constant:rate=100k --profile constant:rate=500k \
+    --profile constant:rate=1M --profile constant:rate=2M \
+    --profile constant:rate=3M --profile constant:rate=4M \
+    --profile constant:rate=5M
+```
+
+Read the `all` row in `summary.txt` for each profile and directory.
+Multiply the requested rate per producer by the number of producers
+to get the aggregate target. The achieved rate uses the first and last
+actual send timestamps. A producer can fall behind and catch up within
+a run, so check `lag_p99` and `late` alongside `lat_p99`. The `late` column
+counts messages sent more than one microsecond behind schedule.
+Latency includes that delay. Subtracting two percentiles does not
+give a queue latency percentile.
+
+To test mapper placement, repeat the same workload with only
+`--mapper-cpu` changed. Keep producer and consumer placement fixed
+and use a separate physical core for the comparison. Record the CPU
+topology, isolation settings and filesystem for each run.
+
+#### Append throughput
+
 `--mode append` measures how fast several writers can publish together: each
 writer appends as fast as it can, with no reader, no schedule and no clock
 read per message, and the run reports messages/s and MB/s per writer and in
@@ -189,10 +208,73 @@ sequence as well, generated inside the timed loop: slower, but it also
 catches stale bytes left from an earlier message of the same writer. Use it
 to hunt corruption, not to quote throughput.
 
+On 18 December 2026, a single writer published **31.77 million messages/s**
+on tmpfs and **26.14 million messages/s** on ext4. The three-writer runs
+had higher aggregate throughput on ext4 in both test orders.
+
+| Writers | tmpfs (`/dev/shm`) Mmsg/s | ext4 (`/tmp`) Mmsg/s |
+|---:|---:|---:|
+| 1 | 31.771 | 26.137 |
+| 2 | 26.473 | 23.497 |
+| 3 | 18.392 | 21.839 |
+
+Each cell is the median of five runs in millions of messages per second
+across all writers. Divide the total measured messages by the time from
+the first writer's measured start to the last writer's finish. Each writer
+warmed up with 100,000 messages and then appended 10 million 64-byte
+messages with the default fixed middle pattern. All 30 runs passed
+read-back, including the warm-up messages. Read-back time is excluded.
+The ext4 rate measures publication through the page cache. It does not
+measure durable writes to storage.
+
+For a separate three-writer check, change the command below to
+`--cpus 9,7,5 --ns "3" --repeats 10 --dirs "/tmp /dev/shm"` while
+keeping all other options. All 20 read-backs passed. The medians were
+18.349 Mmsg/s on tmpfs and 21.910 Mmsg/s on ext4. Reversing both orders
+preserved the ranking on this host. The experiment does not isolate
+the reason for the difference.
+
+Both experiments used the same executable built from a clean checkout
+of `8e5736c` on an Intel Core i7-11800H running Linux 6.8.0-155 with
+asynchronous mapping. Writers ran on isolated logical CPUs on separate
+physical cores. Their background mappers shared CPU 0. The build used
+GCC 13.3.0 (Ubuntu `13.3.0-6ubuntu2~24.04.2`), `LC_ALL=C`, `NATIVE=0`
+and `LTO=0`. A separate build from a Git archive produced an identical
+executable. We closed the browser and let the machine settle for a minute
+before testing. These rates describe this session on this host.
+
+Run from a fresh checkout with no prior build products. Adjust the
+path and CPU numbers for your machine. Choose separate physical cores
+for the writers and a different core for the mapper threads. Check the
+actual filesystems with `df -T /dev/shm /tmp` because both paths may use
+tmpfs.
+
 ```bash
-# throughput: one, two and three writers on cores 5, 7, 9, the mappers on core 0
-bash scripts/multi_writer_bench.sh --mode append --ns "1 2 3" --cpus 5,7,9 --mapper-cpu 0
-# file-growth stress: 64 KB regions grow the files every few thousand messages
+cd ~/algoteq/cqueue/mmapq
+
+out=$(mktemp -d "$HOME/mwb-out-XXXXXXXX") && \
+LC_ALL=C make CC=gcc NATIVE=0 LTO=0 multi_writer_bench && \
+LC_ALL=C bash scripts/multi_writer_bench.sh \
+    --mode append \
+    --cpus 5,7,9 \
+    --mapper-cpu 0 \
+    --ns "1 2 3" \
+    --size 64 \
+    --region 4194304 \
+    --warmup 100000 \
+    --iters 10000000 \
+    --repeats 5 \
+    --dirs "/dev/shm /tmp" \
+    --out "$out"
+```
+
+Read the `Mmsg/s all` column in `$out/summary.txt`. The same directory
+contains `env.txt`, `results.txt` and individual logs under `runs/`.
+The command writes outside the checkout so the output files do not
+affect the Git status recorded in `env.txt`.
+
+```bash
+# File-growth stress with 64 KB regions grow the files every few thousand messages
 bash scripts/multi_writer_bench.sh --mode append --region 65536 --ns 4 --repeats 10 --sync
 ```
 

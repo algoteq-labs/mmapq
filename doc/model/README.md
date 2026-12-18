@@ -73,7 +73,7 @@ be narrowed to the pre-CAS window.
 | Uncommitted iteration (CAND-49) | `IterateUncommitted` refills the pending set from the lane's surviving uncommitted positions at or above the archive line (`IterEffAoffChoices`: acquire si first, then the line — the D-G publication rule; the harmless early-line direction is a modelled nondeterministic choice) | the `_checked` iterator factories (snapshot at init; refill on yield) |
 | The pending flag (CAND-49) | `flag[a]` — the `last_pending_offset` tail; set only by `AppendUncommitted`, cleared on commit success/overtake and by `Crash`/`Join`; the set is uniform, the flag is modelled | `indexed_appender.c` `last_pending_offset` (§3.3/§3.4 double conjunct) |
 | The archive line (D-G) | `aoff[a]` — raised only by a forward archive (`Publish`/`Flush`, `Max2`); never lowered. `ArchiveLineMonotonic` pins it | `appender_meta.archive_offset` — see `doc/design/archive-boundaries.md` |
-| Commit intent (CAND-54; landed 2026-10-25 as `6ce02cf`; spec `audit/CAND-54-spec.md`) | `CommitIntent`: slow-path commit stores `intent[a]` before the pre-check (`SlowIntent`, c0), clears it last (`SlowClear`, c5; refusal path c5r); crash leaves it stale, `Join` clears it (plain). The re-list is decomposed (`RLoadSo` → `RLoadIntents` → [`RTail`] → `RScan` → `RCompute`) with `Bound` gaining the inflight term, the SH hold transcribed as the `UndoStart` mid-round guard; `WaitAssumption` is off. Amendment H: `MinSkipArchived` — the commit min is skipped when the committed entry is already archived (`cidx[a] < si`; in code the si read runs under a brief `archive.lock` SH hold taken on the fired re-check path only) | the `indexed_appender.c` slow path + its `indexed_batch_appender.c` twin; the intent slot at appender-meta byte 24; `archivable_files_locked` load order; `reclaim_files` SH hold |
+| Commit intent (CAND-54; landed 2026-10-25 as `6ce02cf`; spec `audit/CAND-54-spec.md`) | `CommitIntent`: slow-path commit stores `intent[a]` before the pre-check (`SlowIntent`, c0), clears it last (`SlowClear`, c5; refusal path c5r); crash leaves it stale, `Join` clears it (plain). The re-list is decomposed (`RLoadSo` → `RLoadIntents` → [`RTail`] → `RScan` → `RCompute`) with `Bound` gaining the inflight term, the SH hold transcribed as the `UndoStart` mid-round guard; `WaitAssumption` is off. Amendment H (`MinSkipArchived`) was rejected. The implementation uses Amendment L. On the fired re-check the writer lowers the start offset without taking `archive.lock`. | the `indexed_appender.c` slow path + its `indexed_batch_appender.c` twin; the intent slot at appender-meta byte 24; `archivable_files_locked` load order; `reclaim_files` SH hold |
 
 **Abstractions.** Each appender owns a payload lane; a message occupies
 one position and ends at `p+1`; payload file `f` holds positions
@@ -424,6 +424,13 @@ Two design holes were found by this model before any code existed:
    lowering source for *later* generations. Option B (the request's
    fallback) has the same hole: its SH hold does not cover the min
    either.
+
+**Scope of the listing model.** The C re-list samples the start offset
+and then the intent for each lane before discovering the tail. The model
+groups the loads and abstracts the initial mark. A single-lane run checks
+the order within that lane. It cannot establish equivalence for arbitrary
+multi-lane schedules. The file-growth lock is separate from the archive
+protocol and outside this model.
 
 Amendment H (skip the min when the entry is archived, deciding under a
 brief SH hold) was modelled and **rejected** (reviewer, 2026-10-24): the

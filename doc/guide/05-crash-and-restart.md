@@ -81,6 +81,19 @@ crash left open:
   every batch you staged, skipped or discarded — at every restart, until
   archiving passes them. A discarded batch comes back committable.
 
+Run the [Rust example](https://github.com/algoteq-labs/mmapq-rs/blob/main/examples/restart.rs)
+with `cargo run --example restart` from mmapq-rs, or the
+[Python example](https://github.com/algoteq-labs/mmapq-py/blob/main/examples/restart.py)
+with `python examples/restart.py` from mmapq-py after installing the package.
+Both use temporary queues. The parent waits for its own writer to die
+before releasing ID 7. Never release an ID based on inactivity alone.
+
+In the batch example only the debit was written when the writer died.
+The rejoin stages that fragment. Recovery compares the whole group with
+the input log and publishes a replacement containing both debit and credit.
+The example demonstrates process recovery in a disposable directory.
+A persistent service must retain the journal across restarts.
+
 What the application does at a batch restart:
 
 1. Call `join_completed_open_batch()` first. If it reports an offset,

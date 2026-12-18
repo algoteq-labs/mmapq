@@ -152,9 +152,12 @@ MmapqReadingContext *mmapq_indexed_reader_read_last(
 /* ── Metadata ─────────────────────────────────────────────────────────────── */
 
 /**
- * mmapq_indexed_reader_last_index — highest committed index, or HEADER_NULL_INDEX (-1)
- * if queue is empty or discovery fails. Inspect last_error to distinguish
- * failure from empty history. Result is cached for efficient repeated calls.
+ * Return the highest committed index found. On a fresh reader,
+ * HEADER_NULL_INDEX (-1) means no committed entry at or above start_index
+ * or a discovery failure. Check last_error immediately to detect failure.
+ * A fully archived queue can have no live entries. A nonzero start_index
+ * can also be set at creation. A reused reader can return a cached index
+ * below start_index after archiving. Check the read status before use.
  */
 int64_t mmapq_indexed_reader_last_index(MmapqIndexedReader *r);
 

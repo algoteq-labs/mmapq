@@ -64,7 +64,7 @@ mmapq_runtime_destroy(rt);
   index; `mmapq_indexed_batch_appender_commit_batch()` is only for batches
   staged with `mmapq_mutable_batch_complete_uncommitted()` (see [chapter
   5](05-crash-and-restart.md), Crash and restart).
-- In 0.2.0 the batch queue is a C/Rust/Python feature: the Java
+- In 0.2.x the batch queue is a C/Rust/Python feature: the Java
   implementation does not yet read batch queues, and Java-written queues
   are refused at open regardless of type.
 - The checked batch accessors return 0 or a negative `MMAPQ_*` code;

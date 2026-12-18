@@ -200,11 +200,12 @@ MmapqBatchReadingContext *mmapq_indexed_batch_reader_read_last(
 /* ── Metadata ─────────────────────────────────────────────────────────────── */
 
 /**
- * Return the index of the last committed batch.
- *
- * Returns HEADER_NULL_INDEX (-1) if no batches have been committed yet or
- * discovery fails. Inspect last_error to distinguish these outcomes.
- * The result is cached and updated incrementally on each call.
+ * Return the highest committed batch index found. On a fresh reader,
+ * HEADER_NULL_INDEX (-1) means no committed entry at or above start_index
+ * or a discovery failure. Check last_error immediately to detect failure.
+ * A fully archived queue can have no live entries. A nonzero start_index
+ * can also be set at creation. A reused reader can return a cached index
+ * below start_index after archiving. Check the read status before use.
  */
 int64_t mmapq_indexed_batch_reader_last_index(MmapqIndexedBatchReader *r);
 

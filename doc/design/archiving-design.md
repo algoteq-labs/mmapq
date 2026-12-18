@@ -308,14 +308,14 @@ a queue only with all clients closed.
   over all live headers per call. It runs off the hot path.
 - **Reclaim:** one complete listing plus at most |marked| `unlink()` calls,
   under the shared lock; blocks archivers for the hold. Off the hot path.
-- **Listing:** one existence stat per candidate file (unchanged), plus one
+- **Listing:** directory scans for lane IDs and canonical file names, plus one
   checked read per live header for the boundary cap (CAND-35) — memory
   reads through the already-mapped read-only accessor, no per-header
   syscalls. Reclaim pays the scan once per re-list pass. Off the hot path.
 
 ## Conditions Java would have to meet (schema-2 contract)
 
-Mixed C/Java access is not supported in 0.2.0: 0.2.0 refuses Java-written
+Mixed C/Java access is not supported in 0.2.x: 0.2.x refuses Java-written
 queues at open (schema_version 1), and Java does not yet follow this
 protocol. It becomes possible when Java implements the schema-2 contract
 (`doc/reference/wire-format.md`); mixed queues would be safe only when Java follows

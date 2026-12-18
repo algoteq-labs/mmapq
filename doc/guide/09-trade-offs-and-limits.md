@@ -45,13 +45,14 @@ page uses the same text.
 - **A SIGKILLed writer's lane needs `mmapq-ids --unset`** (or the
   bindings' `release_dead_appender_id`) — valid on a dead process only (the
   [restart procedure](05-crash-and-restart.md)).
-- **Up to 256 writers** per queue, over the queue's whole lifetime unless
-  IDs are released.
+- **256 writer IDs per queue** across its lifetime unless IDs are released.
+  A clean close makes the ID available again. A crash leaves it taken.
+  Each ID identifies a lane, so a new owner must check for earlier work.
 - **Maximum message size is `region_size − 4`.**
 - **Archiving and deletion are driven by the application.** The library
   provides the listing, the mark and the safe reclaim; scheduling and
   policy are yours ([chapter 6](06-archiving-and-reclamation.md)).
-- **Mixed C/Java queues are not supported in 0.2.0** — Java-written queues
+- **Mixed C/Java queues are not supported in 0.2.x** — Java-written queues
   are refused at open; Java support is planned at schema 2 under the
   [protocol contract](../reference/wire-format.md).
 - **0.1.0 queues are refused at open** (schema 2). Migrate via

@@ -7,7 +7,7 @@ Feature coverage across the three repositories as of the archivable commit
 from Algoteq's Java implementation — an evolved derivative of
 [tools4j/mmap](https://github.com/tools4j/mmap). The formats have
 diverged; these libraries are NOT compatible with upstream tools4j.
-Sharing queues with Java is not supported in 0.2.0: Java-written queues
+Sharing queues with Java is not supported in 0.2.x: Java-written queues
 are refused at open (schema_version 1); planned at schema 2, under the
 same protocol contract (see `wire-format.md`).
 
@@ -62,7 +62,7 @@ must not be interpreted as an existing queue's authoritative disk geometry.
 | Discard batch (rollback; discard-only on guard exit — never complete, which publishes now) | ✓ `mmapq_mutable_batch_discard` in `src/indexed_batch_appender.c`; test `test_batch_de_mode1_discard_overlay` in `test/test_indexed_batch_queue.c` | ✓ `BatchWriter::drop` in `../mmapq-rs/src/batch/batch_appender.rs`; test `discarded_batch_reappears_in_recovery` in `../mmapq-rs/tests/recovery.rs` | ✓ `BatchWriter.__exit__` in `../mmapq-py/src/mmapq/batch_appender.py`; test `test_discarded_batch_reappears_in_recovery` in `../mmapq-py/tests/test_recovery.py` |
 | Uncommitted batch iterator (recovery walk, archive line → frozen end; discarded batches reappear after a restart) | ✓ `mmapq_indexed_batch_appender_uncommitted_batches_checked` + `mmapq_uncommitted_batch_next` in `src/indexed_batch_appender.c`; test `test_batch_uncommitted_crash_recovery_end_to_end` in `test/test_indexed_batch_queue.c` | ✓ `uncommitted_batches` in `../mmapq-rs/src/batch/batch_appender.rs` + `UncommittedBatches::next` in `../mmapq-rs/src/batch/uncommitted.rs`; test `discarded_batch_reappears_in_recovery` in `../mmapq-rs/tests/recovery.rs` | ✓ `uncommitted_batches` in `../mmapq-py/src/mmapq/batch_appender.py`; test `test_discarded_batch_reappears_in_recovery` in `../mmapq-py/tests/test_recovery.py` |
 | Join completion of a trailing open batch (reported once, read-and-clear) | ✓ `mmapq_indexed_batch_appender_join_completed_open_batch` in `src/indexed_batch_appender.c`; test `test_batch_de_mode2_rejoin_completes_open_batch` in `test/test_indexed_batch_queue.c` | ✓ `join_completed_open_batch` in `../mmapq-rs/src/batch/batch_appender.rs`; test `rejoin_completes_open_batch` in `../mmapq-rs/tests/recovery.rs` | ✓ `join_completed_open_batch` in `../mmapq-py/src/mmapq/batch_appender.py`; test `test_rejoin_completes_open_batch` in `../mmapq-py/tests/test_recovery.py` |
-| Single-call append_and_commit | ✓ | ✓ | ✓ |
+| Single-call append_and_commit | ✓ | ✓ | No Python shortcut. Use `start_batch()`, `append()` and `commit()`. |
 | Reserved append (write into reserved space) | ✓ `mmapq_mutable_batch_append_reserved` | ✓ `BatchWriter::append_reserved` | — (not bound) |
 | append_remaining_from (copy the rest of a source batch into an open batch) | ✓ `mmapq_mutable_batch_append_remaining_from` | ✓ `BatchWriter::append_remaining_from_iter` with the `BatchMessageIter` a batch poller handler receives | ◐ `BatchWriter.append_remaining_from` exists, but no public call yields its source iterator (reachable only through `unsafe_lib()`); copy a received batch with a per-message `append()` loop |
 | In-batch message iterator / message count | ✓ | ✓ | ✓ (handler-side iteration) |
@@ -123,9 +123,9 @@ Regression: `../mmapq-py/tests/test_reader_borrowing.py`
 
 | Guarantee | Status |
 |---|---|
-| Java queue sharing | Not supported in 0.2.0: Java-written queues are refused at open (schema_version 1), both queue types — pinned by `test_doc01_schema1_refused_{ro,rw}{,_batch}` (`test_queue_meta.c`); planned at schema 2, under the same protocol contract |
+| Java queue sharing | Not supported in 0.2.x: Java-written queues are refused at open (schema_version 1), both queue types — pinned by `test_doc01_schema1_refused_{ro,rw}{,_batch}` (`test_queue_meta.c`); planned at schema 2, under the same protocol contract |
 | Up to 256 concurrent appenders, lock-free atomic per-message commit | ✓ |
-| Distinct error codes: `ETIMEDOUT/EINVAL/ECLOSED/ECORRUPT/ESCHEMA/EEXIST/ENOENT/EIDCONFLICT/ENOMEM/EIO/ENOTREADY/ECALLBACK` mapped 1:1 — Rust `MmapError` variants, Python exception classes | ✓ |
+| Errors | Rust maps C failures to `MmapError` variants. Python's general `check_rc` maps −1, −10 and −12 to `MmapqError` and −11 to `QueueNotReadyError`. Archive-open calls use a separate mapping. |
 | Factory functions return `int` (0 success, negative `MMAPQ_*` error code) with `**out` parameter instead of raw pointer | ✓ |
 | Corruption refused on open (`ECORRUPT`), never repaired; recreate from export | ✓ |
 | Validation survives release builds (`-DNDEBUG`); regression tests run under exact release flags | ✓ |
@@ -141,7 +141,26 @@ Regression: `../mmapq-py/tests/test_reader_borrowing.py`
 | Checked in-batch message get (out-of-range refused, walk timeout/corruption distinguished; not bound in either wrapper — ruled 2026-10-25) | `src/indexed_batch_appender.c` (`mmapq_mutable_batch_get_checked`) | `test/test_indexed_batch_queue.c` (`test_mutable_batch_get_checked_in_range_exact`, `test_mutable_batch_get_checked_out_of_range_refused`, `test_mutable_batch_get_checked_timeout_propagates`) |
 | Distinct mapper abort, `MMAPQ_ECALLBACK` | `include/queue_transfer.h`, `src/internal/appender_cache.h` | `../mmapq-rs/tests/mapper_panic.rs`; `../mmapq-py/tests/test_transfer_hardening.py` |
 
+## Reading archive boundaries
+
+| Archiver method | C | Rust public API | Python public API |
+|---|---|---|---|
+| Single `start_index` | Yes | Use the reader | Yes |
+| Batch `start_index` | Yes | Use the batch reader | Yes |
+| Single `start_offset` | Yes | Yes | No |
+| Batch `start_offset` | Yes | No | No |
+
+Use a reader for the first readable index. The per-lane byte offset is a
+different boundary. Use `archivable_files` and `reclaim_files` for file
+deletion, since an offset alone does not account for live data and commit
+intent. The generated declaration inventory below includes raw bindings
+and does not guarantee a public wrapper method.
+
 ## Operator tooling (C repo)
+
+Python's `tests/test_admin.py` exercises the admin functions and CLI
+directly. The public binding inventory follows exports in `mmapq.__all__`
+and does not enumerate the functions of `mmapq.admin` separately.
 
 | Tool | Purpose | Status |
 |---|---|---|

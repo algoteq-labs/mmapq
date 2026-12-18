@@ -69,8 +69,8 @@ They do not provide power-loss-durable commit acknowledgments.
   and import into a fresh 0.2.0 queue — the export stream format is
   unchanged. mmapq's file format derives from Algoteq's Java
   implementation (an evolved derivative of tools4j/mmap; not compatible
-  with upstream tools4j). In 0.2.0, C, Rust and Python do not share queues
-  with Java: 0.2.0 refuses Java-written queues at open (schema_version 1),
+  with upstream tools4j). In 0.2.x, C, Rust and Python do not share queues
+  with Java: 0.2.x refuses Java-written queues at open (schema_version 1),
   and the Java implementation does not yet follow the 0.2.0 protocol (for
   example, it does not maintain the archive line). This applies to both
   queue types. Read Java-written queues with the Java library. Java

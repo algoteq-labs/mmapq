@@ -219,9 +219,11 @@ test stops testing anything and the meta-gate immediately reports
 expected, correct behaviour — not a regression. The `GATE_SKIP == 0` CI
 assertion is belt-and-braces on top of this, not the primary defence.
 
-Copies of `mmapq/scripts/` under `mmapq-rs/c/scripts/` are submodule mirror
-artefacts and must not be run from there; the cross-repo path assumptions do
-not resolve. Run gates from the workspace root.
+Run cross-repository checks from the workspace root so the sibling paths
+resolve. Both wrappers run `c/scripts/check_binding_coverage.sh` from the
+wrapper root with an explicit repository argument (`--rust .` or
+`--python .`). That check supports a standalone wrapper checkout.
+
 ## 8. Borrowed Mapping Lifetime and Capacity
 
 Each reader and poller owns its payload accessors. A yielded pointer remains

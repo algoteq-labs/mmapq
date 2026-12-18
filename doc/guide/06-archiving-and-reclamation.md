@@ -1,8 +1,16 @@
 # 6. Archiving and reclamation
 
 Archiving lets a long-running queue drop old entries without rewriting
-data. A visual walk-through:
-[The Trail](https://claude.ai/artifact/Bgd2hgGUoeeUst1r7VjTE4).
+data. [Interactive visual · The Trail](https://mmapq.com/)
+is external and follows the current project site. This chapter stands on
+its own and stays with the version you are reading.
+
+Keep only library-created queue files in the queue directory. Listing
+recognises names. A dangling symlink with a canonical filename can appear
+in the results. A directory read or lock failure returns `MMAPQ_EIO`
+(`MmapError::Eio` in Rust, `MmapqError` in Python). Correct the cause and
+retry. A failed re-list prevents deletion. If an unlink fails partway
+through reclamation, earlier deletions stand and a retry skips them.
 
 Archiving is two separate things:
 
@@ -101,13 +109,13 @@ In Python and Rust the two calls are:
 ```python
 marked = archiver.archivable_files()
 # ... copy the marked files aside (step 2) ...
-deleted = archiver.reclaim_files(marked)
+deleted_count = archiver.reclaim_files(marked)
 ```
 
 ```rust
 let marked = archiver.archivable_files()?;
 // ... copy the marked files aside (step 2) ...
-let deleted = archiver.reclaim_files(&marked)?;
+let deleted_count = archiver.reclaim_files(&marked)?;
 ```
 
 `reclaim_files()` re-lists — completely — and unlinks the overlap in one
