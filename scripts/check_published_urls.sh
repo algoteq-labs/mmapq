@@ -180,12 +180,13 @@ for gm in "$ROOT/mmapq-rs/.gitmodules" "$ROOT/mmapq-py/.gitmodules"; do
         bad=1
         continue
     fi
-    while IFS= read -r url; do
-        if ! echo "$url" | grep -q '=\s*\.\./'; then
-            echo "ERROR: absolute submodule URL in $gm: $url" >&2
-            bad=1
-        fi
-    done < <(grep -hE '^\s*url\s*=' "$gm" || true)
+    # Git normalizes key case and parses quoting. Compare the complete
+    # set so missing, duplicate and additional URLs cannot pass silently.
+    if ! urls=$(git config --no-includes -f "$gm" --get-regexp '^submodule\..*\.url$') ||
+       [ "$urls" != 'submodule.c.url ../mmapq.git' ]; then
+        echo "ERROR: expected exactly one relative c URL (../mmapq.git) in $gm" >&2
+        bad=1
+    fi
 done
 
 # ── Arm 2: no internal hostname in published files ─────────────────────────

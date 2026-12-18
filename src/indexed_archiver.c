@@ -15,6 +15,7 @@
 #include <stdatomic.h>
 #include <unistd.h>
 #include <errno.h>
+#include "internal/platform_internal.h"
 
 #define OFFSET_NOT_SET ((int64_t)-1)
 
@@ -111,9 +112,13 @@ static AppenderMeta *get_appender_meta_rc(MmapqIndexedArchiver *a, uint8_t id, i
 {
     if (!a->appender_metas[id]) {
         char path[4096];
-        snprintf(path, sizeof(path), "%s/%s/appender_meta_%u",
-                 a->directory, a->queue_name, (unsigned)id);
-        if (!mmapqi_queue_file_exists(path)) { *rc = MMAPQ_ECORRUPT; return NULL; }
+        int n = snprintf(path, sizeof(path), "%s/%s/appender_meta_%u",
+                         a->directory, a->queue_name, (unsigned)id);
+        if (n < 0 || (size_t)n >= sizeof(path)) { *rc = MMAPQ_EIO; return NULL; }
+        if (!mmapqi_queue_file_exists(path)) {
+            *rc = errno == ENOENT ? MMAPQ_ECORRUPT : mmapqi_fs_errno_rc(errno);
+            return NULL;
+        }
         int orc = mmapqi_appender_meta_open_rw(
                 a->directory, a->queue_name, id, &a->appender_metas[id]);
         if (orc != 0) { a->appender_metas[id] = NULL; *rc = orc; return NULL; }
@@ -121,8 +126,7 @@ static AppenderMeta *get_appender_meta_rc(MmapqIndexedArchiver *a, uint8_t id, i
     return a->appender_metas[id];
 }
 
-/* The callers that only test for presence (the start-offset query, the
- * listing's skip-a-lane rule). */
+/* The start-offset query only tests for presence. */
 static AppenderMeta *get_appender_meta(MmapqIndexedArchiver *a, uint8_t id)
 {
     int rc;
@@ -557,7 +561,10 @@ static int archivable_files_locked(
 {
 
     QueueMeta *m = ro_init(a);
-    if (m == NULL) return 0;
+    if (m == NULL) return a->meta_init_rc == MMAPQ_ENOENT ? 0 : a->meta_init_rc;
+    /* Check once under the hold for both listing and reclaim. Even a
+     * non-archivable queue can have a positive initial start index. */
+    if (!queue_meta_archivable(m)) return 0;
 
     int64_t start = queue_meta_start_index(m);
     if (start <= QUEUE_META_INITIAL_START_INDEX) return 0;
@@ -572,8 +579,7 @@ static int archivable_files_locked(
      * the reorder is load-bearing, see spec §9.3's "headers scanned
      * before intents" mutant). Both loads are seq_cst (spec §2.5) so they
      * participate in the commit-intent protocol's single total order S.
-     * Lanes whose meta file is missing are marked OFFSET_NOT_SET and
-     * skipped in the payload listing, as before. */
+     * An enumerated lane must be readable before listing any paths. */
     uint8_t lane_ids[MAX_APPENDERS];
     int64_t lane_so[MAX_APPENDERS];
     int64_t lane_intent[MAX_APPENDERS];
@@ -583,8 +589,9 @@ static int archivable_files_locked(
             a->directory, a->queue_name, lane_ids, MAX_APPENDERS);
         if (n_lanes < 0) return n_lanes;
         for (int k = 0; k < n_lanes; k++) {
-            AppenderMeta *am = get_appender_meta(a, lane_ids[k]);
-            if (!am) { lane_so[k] = OFFSET_NOT_SET; continue; }
+            int mrc;
+            AppenderMeta *am = get_appender_meta_rc(a, lane_ids[k], &mrc);
+            if (!am) return mrc;
             lane_so[k] = appender_meta_start_offset_sc(am);
 #ifdef MMAPQ_TEST_HOOKS
             /* CAND-54 hole pins: park the lister between its start_offset
@@ -677,7 +684,6 @@ static int archivable_files_locked(
      * a stalled commit is about to publish into is never listed. */
     if (!queue_meta_fixed_size_8bytes(m)) {
         for (int k = 0; k < n_lanes && count < max_paths; k++) {
-            if (lane_so[k] == OFFSET_NOT_SET) continue;   /* missing meta */
             int64_t start_off    = lane_so[k];
             if (live_floor[lane_ids[k]] != OFFSET_NOT_SET &&
                 live_floor[lane_ids[k]] < start_off)
@@ -723,17 +729,6 @@ int mmapq_indexed_archiver_archivable_files(
     if (lrc == MMAPQ_EINVAL) return 0;
     if (lrc != 0) return lrc;
 
-    /* CAND-54 §6(c): explicit refusal — a non-archivable queue lists
-     * nothing. (Previously the payload listing was empty because
-     * start_offset never moves on a non-archivable queue, and the header
-     * listing leaned on the file-exists check when the creation
-     * start_index > 0.) */
-    QueueMeta *qm = ro_init(a);
-    if (qm != NULL && !queue_meta_archivable(qm)) {
-        close(lock_fd);
-        return 0;
-    }
-
     int n = archivable_files_locked(a, paths_out, max_paths);
     close(lock_fd);
     return n;
@@ -762,15 +757,6 @@ int mmapq_indexed_archiver_reclaim_files(
                                           0, &lock_fd);
     if (lrc == MMAPQ_EINVAL) return 0;
     if (lrc != 0) return lrc;
-
-    /* CAND-54 §6(c): explicit refusal — a non-archivable queue reclaims
-     * nothing (the in-hold re-list shares archivable_files_locked, which
-     * no non-archivable listing reaches). */
-    QueueMeta *qm = ro_init(a);
-    if (qm != NULL && !queue_meta_archivable(qm)) {
-        close(lock_fd);
-        return 0;
-    }
 
     if (n_marked == 0) {
         close(lock_fd);

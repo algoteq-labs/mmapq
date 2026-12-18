@@ -16,7 +16,7 @@
 #            1 = one or more symbols not found in public headers
 #            2 = self-test failed
 #
-# Portable: bash + awk (mawk 1.3.4 compatible).
+# Portable: bash + awk + a GNU C11 compiler (syntax check only).
 
 set -euo pipefail
 
@@ -65,30 +65,22 @@ extract_cdef_fns() {
     ' "$1"
 }
 
-# Check if a function is declared in any public header
-is_in_public_headers() {
-    local fn="$1"
-    for hdr in "$INCLUDE_DIR"/*.h "$TOOLS_INCLUDE_DIR"/*.h; do
-        if grep -qP '\b'"$fn"'\(' "$hdr" 2>/dev/null; then
-            return 0
-        fi
-    done
-    return 1
-}
-
+# Have the compiler resolve declarations, including multiline prototypes.
+# In a conditional expression a function decays to its address. An object
+# (including a function pointer variable) has a different address type.
 main() {
-    local exit_code=0
-
-    extract_ffi_fns "$FFI_RS" | sort -u > "$TMP_FFI"
-    extract_cdef_fns "$SETUP_PY" | sort -u > "$TMP_CDEF"
-
-    # Check ffi.rs symbols
+    local src="$SELF_DIR/declarations.c" hdr fn
+    extract_ffi_fns "$FFI_RS" | sort -u > "$TMP_FFI" || return 1
+    extract_cdef_fns "$SETUP_PY" | sort -u > "$TMP_CDEF" || return 1
+    [ -s "$TMP_FFI" ] || { echo "ERROR: no Rust declarations" >&2; return 1; }
+    : > "$src"
+    for hdr in "$INCLUDE_DIR"/*.h "$TOOLS_INCLUDE_DIR"/*.h; do
+        [ -f "$hdr" ] || continue
+        printf '#include "%s"\n' "$hdr" >> "$src"
+    done
+    [ -s "$src" ] || return 1
     while IFS= read -r fn; do
-        [ -z "$fn" ] && continue
-        if ! is_in_public_headers "$fn"; then
-            echo "ERROR: ffi.rs declares '$fn' which is not in any public header" >&2
-            exit_code=1
-        fi
+        printf '_Static_assert(__builtin_types_compatible_p(__typeof__(&%s), __typeof__(1 ? %s : %s)), "%s");\n' "$fn" "$fn" "$fn" "$fn" >> "$src"
     done < "$TMP_FFI"
 
     # Check setup.py symbols (skip stdlib functions not part of mmapq API)
@@ -99,16 +91,10 @@ main() {
                 continue
                 ;;
         esac
-        if ! is_in_public_headers "$fn"; then
-            echo "ERROR: setup.py cdef declares '$fn' which is not in any public header" >&2
-            exit_code=1
-        fi
+        printf '_Static_assert(__builtin_types_compatible_p(__typeof__(&%s), __typeof__(1 ? %s : %s)), "%s");\n' "$fn" "$fn" "$fn" "$fn" >> "$src"
     done < "$TMP_CDEF"
-
-    if [ "$exit_code" -eq 0 ]; then
-        echo "OK: all binding symbols found in public headers"
-    fi
-    return "$exit_code"
+    "${CC:-cc}" -std=gnu11 -D_GNU_SOURCE -I"$INCLUDE_DIR" -I"$TOOLS_INCLUDE_DIR" -fsyntax-only "$src" || return 1
+    echo "OK: all binding symbols found in public headers"
 }
 
 self_test() {

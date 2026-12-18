@@ -178,6 +178,8 @@ int mmapq_indexed_batch_archiver_start_offset(
  *            path is a malloc'd string the caller owns and must release
  *            with free
  * max_paths: capacity of paths_out
+ * Metadata initialization and lane-open errors propagate before any
+ * paths are returned or removed. An absent queue yields zero.
  * Returns: number of paths written (may be less than max_paths), or a
  *          negative MMAPQ_* code: MMAPQ_ENOMEM (allocation failure),
  *          MMAPQ_ETIMEDOUT (a live-header read timed out during the cap
@@ -209,6 +211,8 @@ int mmapq_indexed_batch_archiver_archivable_files(
  * marked_paths: the marks — paths from an earlier archivable_files()
  *               listing (the array and strings are only read)
  * n_marked:     number of entries in marked_paths
+ * Metadata initialization and lane-open errors propagate before any
+ * paths are returned or removed. An absent queue yields zero.
  * Returns: the number of files this call unlinked (>= 0), or a negative
  *          MMAPQ_* code: MMAPQ_EINVAL (invalid arguments), MMAPQ_ENOMEM
  *          (allocation failure), MMAPQ_ETIMEDOUT (a live-header read

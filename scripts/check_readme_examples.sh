@@ -201,7 +201,7 @@ check_readme() {
                 TOTAL=$((TOTAL + 1))
                 case "$lang" in
                     c)      check_c_block "$readme" "$block" "$src" ;;
-                    rust)   check_rust_block "$block" "$src" ;;
+                    rust)   check_rust_block "$TOTAL" "$src" ;;
                     python) check_python_block "$block" "$src" ;;
                     ignore) echo "  SKIP: block $block (ignore)"; SKIP=$((SKIP + 1)) ;;
                     *)      echo "  SKIP: block $block ($lang)"; SKIP=$((SKIP + 1)) ;;
@@ -413,7 +413,8 @@ EOF
             else
                 echo "  FAIL: some Rust blocks failed to compile"
                 cargo check --manifest-path "$TMPDIR/rust_project/Cargo.toml" --examples --target-dir "$shared_target" 2>&1 | tail -10
-                # Count failures per block
+                # Count each example once, even in a mixed result.
+                before_fail=$FAIL
                 for f in "$TMPDIR/rust_examples"/*.rs; do
                     base=$(basename "$f" .rs)
                     block_num="${base#block_}"
@@ -421,8 +422,14 @@ EOF
                     if ! cargo check --manifest-path "$TMPDIR/rust_project/Cargo.toml" --example "$base" --target-dir "$shared_target" 2>/dev/null; then
                         echo "  FAIL: block $block_num (Rust)"
                         FAIL=$((FAIL + 1))
+                    else
+                        PASS=$((PASS + 1))
                     fi
                 done
+                if [ "$FAIL" -eq "$before_fail" ]; then
+                    echo "FAIL: combined Rust compilation failed" >&2
+                    exit 1
+                fi
             fi
         else
             echo "  FAIL: mmapq-rs crate not found — cannot compile Rust blocks"
@@ -436,6 +443,10 @@ echo "PASS=$PASS FAIL=$FAIL SKIP=$SKIP GATE_SKIP=$GATE_SKIP TOTAL=$TOTAL"
 if [ "$GATE_SKIP" -gt 0 ]; then
     echo "WARNING: $GATE_SKIP block(s) skipped due to missing toolchains. Coverage is incomplete."
     echo "         CI must assert GATE_SKIP == 0; install the Rust toolchain or drop the opt-out."
+fi
+if [ "$((PASS + FAIL + SKIP + GATE_SKIP))" -ne "$TOTAL" ]; then
+    echo "FAIL: block count mismatch" >&2
+    exit 1
 fi
 if [ "$FAIL" -eq 0 ]; then
     echo "PASS: all compilable blocks passed"

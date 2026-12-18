@@ -40,6 +40,13 @@ class Controls(unittest.TestCase):
                 f.write_bytes(data)
                 load(f, 2)
                 self.assertEqual(f.read_bytes(), data)
+        for data in [b"GAPAPPEND 1 64 8\n", prefix + b"GAPAPPEND 18446744073709551615 64 8\n",
+                     prefix + b"GAPAPPEND 2305843009213693952 64 8\n",
+                     prefix + b"GAPAPPEND 999999999 64 8\n", prefix + b"GAPCOMMIT 18446744073709551615\n"]:
+            with self.subTest(data=data):
+                f.write_bytes(data)
+                load(f, 2)
+                self.assertEqual(f.read_bytes(), data)
         load(self.root, 2)
         f.write_bytes(prefix + b"GAPAPPEND 1 64 8\nGAPUNCOMMITTED 1 64\nGAPEND\nGAPCOMMIT 1\n")
         self.assertIn(b"appends=1 commits=1 discards=0 last_lane=7", load(f, 0))

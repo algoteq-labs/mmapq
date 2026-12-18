@@ -141,6 +141,9 @@ jobs:
           cd "$GITHUB_WORKSPACE/ws/mmapq-py"
           "$RUNNER_TEMP/venv/bin/pip" install -e . --force-reinstall -q
           echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+      - name: Exercise publication gate negative controls
+        working-directory: ${{ github.workspace }}/ws/mmapq
+        run: python3 test/publication_controls.py
       - name: Run check_sync.sh and assert GATE_SKIP == 0
         working-directory: ${{ github.workspace }}/ws
         shell: bash

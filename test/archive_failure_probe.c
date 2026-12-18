@@ -1,3 +1,4 @@
+#include "internal/queue_meta.h"
 /* Reuse the suites' real two-record queues. Inject at link time so production
  * builds need no new fault injection points. See archive_failure_probe.sh. */
 #include <errno.h>
@@ -6,6 +7,7 @@
 #ifdef BATCH
 #include "test_indexed_batch_archiver.c"
 #define ARCH MmapqIndexedBatchArchiver
+#define TWO batch_two_lane_geometry
 #define SETUP batch_single_lane_geometry
 #define OPEN tiny_batch_archiver
 #define OFFSET batch_arch_start_offset
@@ -14,6 +16,7 @@
 #else
 #include "test_indexed_archiver.c"
 #define ARCH MmapqIndexedArchiver
+#define TWO two_lane_geometry
 #define SETUP single_lane_geometry
 #define OPEN tiny_archiver
 #define OFFSET arch_start_offset
@@ -86,9 +89,72 @@ static void test_recovery(void)
     API(close)(arch);
 }
 
+static int meta_fault;
+int __real_mmapqi_queue_meta_open_ro(const char *, const char *, int, QueueMeta **);
+int __wrap_mmapqi_queue_meta_open_ro(const char *d, const char *q, int type, QueueMeta **out)
+{
+    if (meta_fault == 1) { *out = NULL; return MMAPQ_ENOMEM; }
+    return __real_mmapqi_queue_meta_open_ro(d, q, type, out);
+}
+
+int __real_mmapqi_appender_meta_open_rw(const char *, const char *, uint8_t, AppenderMeta **);
+int __wrap_mmapqi_appender_meta_open_rw(const char *d, const char *q, uint8_t id, AppenderMeta **out)
+{
+    if (meta_fault == 3 && id == 1) { *out = NULL; return MMAPQ_EIO; }
+    if (meta_fault == 2) { *out = NULL; return MMAPQ_ENOMEM; }
+    return __real_mmapqi_appender_meta_open_rw(d, q, id, out);
+}
+
+static void check_meta_failure(int target)
+{
+    meta_fault = 0;
+    const int expected = target == 3 ? 2 : 1;
+    const int error = target == 3 ? MMAPQ_EIO : MMAPQ_ENOMEM;
+    if (target == 3) TWO();
+    else SETUP();
+    ARCH *a = OPEN();
+    TEST_ASSERT_EQUAL_INT(0, API(archive_up_to_index)(a, 2 * expected));
+    API(close)(a);
+    char *paths[64] = {0};
+    a = OPEN();
+    meta_fault = target;
+    int listed = API(archivable_files)(a, paths, 64);
+    meta_fault = 0;
+    TEST_ASSERT_EQUAL_INT(error, listed);
+    TEST_ASSERT_NULL(paths[0]);
+    TEST_ASSERT_EQUAL_INT(expected, API(archivable_files)(a, paths, 64));
+    API(close)(a);
+    a = OPEN();
+    meta_fault = target;
+    int reclaimed = API(reclaim_files)(a, paths, expected);
+    meta_fault = 0;
+    TEST_ASSERT_EQUAL_INT(error, reclaimed);
+    TEST_ASSERT_EQUAL_INT(expected, API(reclaim_files)(a, paths, expected));
+    for (int i = 0; i < expected; ++i) free(paths[i]);
+    API(close)(a);
+}
+
+static void test_queue_meta_failure(void) { check_meta_failure(1); }
+static void test_lane_meta_failure(void) { check_meta_failure(2); }
+
+static void test_other_lane_io_failure(void) { check_meta_failure(3); }
+
+static void test_missing_directory(void)
+{
+    ARCH *a = OPEN();
+    char *paths[1] = {0};
+    TEST_ASSERT_EQUAL_INT(0, API(archivable_files)(a, paths, 1));
+    TEST_ASSERT_EQUAL_INT(MMAPQ_ENOENT, API(archive_up_to_index)(a, 1));
+    API(close)(a);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
     RUN_TEST(test_recovery);
+    RUN_TEST(test_queue_meta_failure);
+    RUN_TEST(test_lane_meta_failure);
+    RUN_TEST(test_other_lane_io_failure);
+    RUN_TEST(test_missing_directory);
     return UNITY_END();
 }

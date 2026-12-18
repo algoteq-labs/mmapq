@@ -1761,6 +1761,11 @@ typedef struct {
 static void *gw_grow(void *p, int *cap, int n, size_t sz)
 {
     if (n < *cap) return p;
+    /* Counts are int. Keep one spare index for restart scratch arrays. */
+    if (*cap > INT32_MAX / 2 || (size_t)(*cap ? *cap * 2 : 256) > SIZE_MAX / sz) {
+        fprintf(stderr, "gateway: record capacity exceeded\n");
+        exit(5);
+    }
     *cap = *cap ? *cap * 2 : 256;
     p = realloc(p, (size_t)*cap * sz);
     if (!p) { perror("realloc"); exit(5); }
@@ -1823,26 +1828,32 @@ static int gw_load(const char *path, uint16_t gw, GwLog *L)
             if (!gw_number(&p, UINT8_MAX, &value) || *p) goto corrupt;
             aid = (int)value;
             L->last_aid = aid;
+        } else if (aid < 0) {
+            goto corrupt;
         } else if (!strncmp(line, "GAPAPPEND", 9)) {
             p += 9;
-            if (!gw_number(&p, UINT64_MAX, &seq) || !gw_number(&p, INT64_MAX, &off)
+            if (!gw_number(&p, INT64_MAX, &seq) || !gw_number(&p, INT64_MAX, &off)
                 || !gw_number(&p, INT32_MAX, &value) || !value || *p) goto corrupt;
+            /* Starting at zero, the generator holds at most one arrival.
+             * Re-appends only increase the count. Bound dense recovery
+             * tables by records actually read, before any tail repair. */
+            if (seq > (uint64_t)L->napp + 1) goto corrupt;
             L->app = gw_grow(L->app, &L->capa, L->napp, sizeof *L->app);
             L->app[L->napp++] = (GwRec){ seq, (int64_t)off, (int)value, aid };
         } else if (!strncmp(line, "GAPCOMMIT", 9)) {
             p += 9;
-            if (!gw_number(&p, UINT64_MAX, &seq) || *p) goto corrupt;
+            if (!gw_number(&p, INT64_MAX, &seq) || *p) goto corrupt;
             L->com = gw_grow(L->com, &capc, L->ncom, sizeof *L->com);
             L->com[L->ncom++] = seq;
         } else if (!strncmp(line, "GAPDISCARD", 10)) {
             p += 10;
-            if (!gw_number(&p, UINT64_MAX, &seq) || !gw_number(&p, INT64_MAX, &off) || *p)
+            if (!gw_number(&p, INT64_MAX, &seq) || !gw_number(&p, INT64_MAX, &off) || *p)
                 goto corrupt;
             L->dis = gw_grow(L->dis, &capd, L->ndis, sizeof *L->dis);
             L->dis[L->ndis++] = (int64_t)off;
         } else if (!strncmp(line, "GAPUNCOMMITTED", 14)) {
             p += 14;
-            if (!gw_number(&p, UINT64_MAX, &seq) || !gw_number(&p, INT64_MAX, &off) || *p)
+            if (!gw_number(&p, INT64_MAX, &seq) || !gw_number(&p, INT64_MAX, &off) || *p)
                 goto corrupt;
         } else if (strcmp(line, "GAPEND") != 0) {
             goto corrupt;
@@ -2015,6 +2026,12 @@ static int run_gateway(const char *dir, const char *qname, int gw, uint32_t inc,
                 MsgHdr h;
                 if (validate(ctx.data, ctx.length, &h)) continue;  /* verify catches committed corruption */
                 if (h.type == T_GATEWAY && h.trader == (uint16_t)gw) {
+                    /* A committed packet already has an append record.
+                     * Check before casting to signed or sizing tables. */
+                    if (h.seq > (uint64_t)L.napp) {
+                        fprintf(stderr, "%s: live sequence exceeds gap log coverage\n", who);
+                        return 2;
+                    }
                     qcom = gw_grow(qcom, &capqc, nqcom, sizeof *qcom);
                     qcom[nqcom++] = h.seq;
                 }
@@ -2047,6 +2064,10 @@ static int run_gateway(const char *dir, const char *qname, int gw, uint32_t inc,
 
     /* C: the snapshot prefix, extended by the highest committed seq in the
      * live range. */
+    if (committed_prefix < -1 || committed_prefix > L.napp) {
+        fprintf(stderr, "%s: snapshot sequence exceeds gap log coverage\n", who);
+        return 2;
+    }
     nlive_committed = nqcom;
     if (nqcom > 0) {
         if ((int64_t)qcom[0] > committed_prefix) committed_prefix = (int64_t)qcom[0];
@@ -2207,6 +2228,11 @@ static int run_gateway(const char *dir, const char *qname, int gw, uint32_t inc,
              * logged record takes the conservative discard. */
             if (n_unlogged == 1) {
                 if (unlogged_ok) {
+                    /* At most one held and one unlogged arrival. */
+                    if (unlogged_seq > (uint64_t)L.napp + 1) {
+                        fprintf(stderr, "%s: unlogged sequence exceeds arrival bound\n", who);
+                        return 2;
+                    }
                     if (unlogged_seq > maxseq) {
                         int64_t *na = realloc(latest_app, (unlogged_seq + 1) * sizeof *na);
                         uint8_t *nc = realloc(is_committed, unlogged_seq + 1);

@@ -60,9 +60,9 @@ typedef struct MmapqIndexedArchiver MmapqIndexedArchiver;
  * Create an archiver for the named queue.
  *
  * The queue must have been created by an appender before archiving is
- * possible; create() succeeds immediately but archiveUpToIndex() and
- * archivable_files() will fail with an error if the queue does not yet
- * exist on disk.
+ * possible. Creation is lazy. For a missing queue directory,
+ * archive_up_to_index() returns MMAPQ_ENOENT and archivable_files()
+ * and reclaim_files() return zero.
  *
  * directory:  path to the directory containing queue files
  * queue_name: logical name of the queue
@@ -201,6 +201,8 @@ int mmapq_indexed_archiver_start_offset(
  *            path is a malloc'd string the caller owns and must release
  *            with free
  * max_paths: capacity of paths_out
+ * Metadata initialization and lane-open errors propagate before any
+ * paths are returned or removed. An absent queue yields zero.
  * Returns: number of paths written to paths_out (may be less than
  *          max_paths), or a negative MMAPQ_* code: MMAPQ_ENOMEM
  *          (allocation failure), MMAPQ_ETIMEDOUT (a live-header read
@@ -240,6 +242,8 @@ int mmapq_indexed_archiver_archivable_files(
  * marked_paths: the marks — paths from an earlier archivable_files()
  *               listing (the array and strings are only read)
  * n_marked:     number of entries in marked_paths
+ * Metadata initialization and lane-open errors propagate before any
+ * paths are returned or removed. An absent queue yields zero.
  * Returns: the number of files this call unlinked (>= 0), or a negative
  *          MMAPQ_* code: MMAPQ_EINVAL (invalid arguments), MMAPQ_ENOMEM
  *          (allocation failure), MMAPQ_ETIMEDOUT (a live-header read

@@ -197,7 +197,11 @@ file (back to the end of the last complete line) before appending, so the
 fragment cannot run into the next line and turn up as a corrupt line in the
 middle of the log at a later restart. `mktsim gwload <gap_log>` loads a log
 exactly as a restarting gateway does and prints what it holds (exit 2 if it
-is corrupt).
+is corrupt). The first complete record must identify the lane. The
+generator starts at zero and holds at most one packet, so an append
+sequence can be at most the number of preceding appends plus one.
+Retries can increase this count. Recovery checks the bound before
+allocating tables indexed by sequence.
 
 Scenario hooks (deterministic crash windows, fired once per run on a
 counter — the correct result after them is PASS):

@@ -42,7 +42,8 @@ queue indices alone cannot establish that every message survived.
 - A directory read failure now returns `MMAPQ_EIO` (−10) instead of a
   partial listing. A missing queue directory still yields zero. Listing
   and reclamation also report `MMAPQ_ENOMEM` for allocation failure.
-  Treat a failure separately from a successful empty result.
+  This includes failures opening queue or writer metadata before
+  the listing starts. Treat a failure separately from a successful empty result.
 - Archivers and listers open `archive.lock` read-only. They request mode
   `0664` on creation, subject to the umask. Different users can share the
   lock if permissions allow. Restrict access to the queue directory.
@@ -115,7 +116,8 @@ for percentiles, multi-writer results, CPU placement and reproduction steps.
   The driver supervises its children and stops the run if one dies.
 - `mktsim` reports the file and offset for fatal SIGBUS or SIGSEGV.
   Its gateway rejects malformed gap records such as negative offsets or
-  a lane ID of 256. Failure to open a gap log for a reason other than
+  a lane ID of 256. It rejects records before a lane marker and append
+  sequences beyond the possible arrival window. Failure to open a gap log for a reason other than
   a missing file now exits with status 2.
 - See [copying a stopped queue](reference/guarantees.md)
   and [system tuning](guide/10-system-tuning.md). The guide revises the huge-page

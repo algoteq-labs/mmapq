@@ -101,6 +101,46 @@ these bounds violates the properties: it covers the small-scope bugs, but
 it is not a proof for every size. Random simulation at 6 slots / 6
 positions (see Results) adds depth, not exhaustiveness.
 
+### What the listing snapshots mean in C
+
+`RLoadSo` and `RLoadIntents` copy vectors. The C lister reads a pair
+per lane. The safety argument projects onto **one candidate file**,
+which belongs to one lane. No common instant for all lanes is required.
+Under the shared archive lock the start index is fixed, undo is excluded
+and no archiver can raise the boundary. A lane absent from enumeration
+contributes no payload path. An open error aborts the listing.
+
+For a file in lane A, the order that matters is the start-offset load
+for A, then the intent load for A, then the common tail search, then the
+checked scan. Loads for other lanes do not change A's minimum. Other
+writers can extend the header prefix, so retain their commits in this
+argument. A file wholly below the sampled start offset can only be at
+risk from an older payload. A fresh append at the write frontier cannot
+reuse that file.
+
+* A deferred commit below the sampled offset must already have passed
+  its pre-check before the raise that covered it. The archive line
+  floors subsequent pre-checks even if a commit lowers the start offset.
+  The sequentially consistent intent store precedes that pre-check.
+  A still visible intent therefore caps deletion at the payload.
+* If the lister observes the successful commit's release clear or a
+  subsequent intent from the serialized lane owner, publication precedes
+  the tail search. A refused commit publishes no header. A crash may
+  leave a conservative intent. Rejoin must obey the existing lane
+  ownership and intent-clear rules.
+* Below the sampled tail, committed headers form an immutable prefix
+  during this hold. Checked sequential reads see the same entries
+  relevant to A as the bounded model scan. A failed read aborts before
+  returning paths. A later publication beyond the tail still needs
+  the pre-check and intent argument above.
+
+Reclaim repeats this argument under the hold that covers unlink.
+This is a per-file safety argument under the protocol invariants,
+not an assertion that the C vector loads are atomic. TLC does not
+verify filesystem growth, descriptor lifetime or kernel error handling.
+The separate growth argument and regression test are in the
+[maintainer guide](../contributing/maintainer_guide.md).
+
 ## Properties
 
 | Name | Meaning |
