@@ -462,17 +462,26 @@ fi
 
 # ── Per-suite counts agree across the loops ────────────────────────────────
 # A release build that silently lost some (not all) of a suite's tests would
-# pass both loops above. The only allowed difference is the RUN_TESTs a
-# suite's main() gates on MMAPQ_TEST_HOOKS (read from its source). Hook-only
-# suites run 0 tests without hooks by design and are left out. See
+# pass both loops above. The only allowed differences come from the symbols
+# this loop defines on purpose and the release loop does not: MMAPQ_TEST_HOOKS
+# and, under a sanitizer, the compiler's __SANITIZE_*__ macro (suites leave
+# out tests that cannot run under TSan). The compiler's preprocessor reads
+# each suite's source to work out the expected difference. Hook-only suites
+# run 0 tests without hooks by design and are left out. See
 # scripts/compare_suite_counts.sh.
 COUNT_FAIL=0
 COUNTED=()
 for TEST in "${TESTS[@]}"; do is_hook_only "$TEST" || COUNTED+=("$TEST"); done
 echo ""
 echo "=== per-suite test counts: $MODE vs release ==="
-if bash scripts/compare_suite_counts.sh "$OBJ_ROOT/runs/$MODE" "$OBJ_ROOT/runs/release" test "${COUNTED[@]}"; then
-    echo "PASS: ${#COUNTED[@]} suites: release ran every test the normal loop ran, apart from the hook-gated ones"
+SANCTIONED="-DMMAPQ_TEST_HOOKS"
+# shellcheck disable=SC2086
+for m in $(echo | gcc $CFLAGS -dM -E -x c - 2>/dev/null | awk '$2 ~ /^__SANITIZE_[A-Z]+__$/ {print $2}'); do
+    SANCTIONED="$SANCTIONED -D$m"
+done
+if CC=gcc bash scripts/compare_suite_counts.sh "$OBJ_ROOT/runs/$MODE" "$OBJ_ROOT/runs/release" test \
+        "$CFLAGS_RELEASE" "$SANCTIONED" "${COUNTED[@]}"; then
+    echo "PASS: ${#COUNTED[@]} suites: every count difference from release is one their sources gate on the loop's own symbols"
 else
     COUNT_FAIL=1
 fi
