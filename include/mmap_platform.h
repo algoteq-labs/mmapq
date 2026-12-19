@@ -52,7 +52,7 @@ const char *mmapq_strerror(int rc);
 #define MMAPQ_VERSION_MINOR 2
 #define MMAPQ_VERSION_PATCH 2
 
-#define MMAPQ_VERSION_STR "0.2.2-dev"
+#define MMAPQ_VERSION_STR "0.2.2"
 
 /**
  * mmapq_version — return the library version string.
