@@ -190,11 +190,17 @@ int mmapq_indexed_archiver_start_offset(
  * see is live, and a lane whose slow-path commit is in flight is bounded
  * by its stored intent — a file such a commit is about to publish into is
  * never listed, with no timing assumption (the pre-CAND-54 deletion wait
- * is retired). Only files that actually exist on disk are included; they
- * are found with one pass over the queue directory, so the call costs the
- * same at any start_index. The cap scan reads the live headers up to the
- * tail read at the start of the call, so a producer that keeps committing
- * cannot keep it running. See doc/design/archiving-design.md.
+ * is retired). Files are found by name: the call reads the queue
+ * directory (appender-meta names, then header and payload names) and
+ * includes entries with a canonical name, without a stat of each target,
+ * so it costs the same at any start_index. A dangling symlink with a
+ * canonical name is listed, and reclaim_files() unlinks the link, not its
+ * target. Keep only library-created files in the queue directory. A
+ * path built from directory and queue_name that exceeds 4095 bytes is
+ * MMAPQ_EIO, as the system's ENAMETOOLONG would be. The cap scan reads
+ * the live headers up to the tail read at the start of the call, so a
+ * producer that keeps committing cannot keep it running.
+ * See doc/design/archiving-design.md.
  *
  * a:         the archiver
  * paths_out: caller-allocated array of char* to populate; each returned

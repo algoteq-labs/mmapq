@@ -32,7 +32,7 @@ REGISTRY+=("mmapq/scripts/check_binding_symbols.sh||mmapq/include mmapq-rs/src/f
 REGISTRY+=("mmapq/scripts/check_readme_examples.sh|mmapq/README.md mmapq-rs/README.md mmapq-py/README.md|mmapq/README.md mmapq-rs/Cargo.toml mmapq-py/src/mmapq/__init__.py")
 REGISTRY+=("mmapq-py/scripts/check_enum_sync.sh||mmapq/include mmapq-py/src/mmapq/types.py")
 REGISTRY+=("mmapq-py/scripts/check_no_layout_mirrors.sh||mmapq/include mmapq-py/setup.py")
-REGISTRY+=("mmapq/scripts/check_published_urls.sh||mmapq-rs/.gitmodules mmapq-py/.gitmodules mmapq-rs/Cargo.toml mmapq-py/pyproject.toml mmapq-py/setup.py mmapq-rs/README.md mmapq-py/README.md mmapq-py/src/mmapq/_version.py mmapq/include/mmap_platform.h")
+REGISTRY+=("mmapq/scripts/check_published_urls.sh||mmapq-rs/.gitmodules mmapq-py/.gitmodules mmapq-rs/Cargo.toml mmapq-py/pyproject.toml mmapq-py/setup.py mmapq-rs/README.md mmapq-py/README.md mmapq-py/src/mmapq/_version.py mmapq/include/mmap_platform.h mmapq/CMakeLists.txt")
 REGISTRY+=("mmapq/scripts/check_bench_dirs.sh||mmapq/scripts/bench.sh mmapq/scripts/batch_bench.sh mmapq-rs/scripts/bench.sh mmapq-rs/scripts/batch_bench.sh")
 REGISTRY+=("mmapq/scripts/check_mirrors.sh||mmapq-rs/c/src mmapq-py/c/src")
 REGISTRY+=("mmapq/scripts/check_api_coverage.sh||mmapq/libmmapq.a mmapq/test mmapq/include")
@@ -142,6 +142,8 @@ copy_subsets() {
     # target the scanned Markdown points at, or the link gate's pristine
     # control fails on subset incompleteness rather than on a real defect.
     cp "$ROOT/mmapq/LICENSE" "$WORK/mmapq/LICENSE"
+    # check_published_urls.sh arm 4 reads the CMake project version
+    cp "$ROOT/mmapq/CMakeLists.txt" "$WORK/mmapq/CMakeLists.txt"
     mkdir -p "$WORK/mmapq/tools"
     cp -a "$ROOT/mmapq/tools/." "$WORK/mmapq/tools/"
 

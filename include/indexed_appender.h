@@ -141,7 +141,8 @@ int64_t mmapq_indexed_appender_append(
  *
  * Returns the payload offset (position of the 4-byte length prefix),
  * or -1 on mapping timeout, or MMAPQ_EINVAL if message exceeds region size,
- * or MMAPQ_EIO if the next queue file cannot be created, opened or mapped.
+ * or MMAPQ_EIO if the next queue file cannot be created, opened or mapped,
+ * or MMAPQ_ENOMEM if the set of outstanding offsets cannot grow.
  * The offset must be passed to mmapq_indexed_appender_commit() later.
  *
  * Use case: UDP resequencing — append as packets arrive, commit when

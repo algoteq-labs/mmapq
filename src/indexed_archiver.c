@@ -239,9 +239,11 @@ static int archive_forward_variable(MmapqIndexedArchiver *a,
     int64_t max_pos[MAX_APPENDERS];  /* highest archived payload position   */
     int64_t ends[MAX_APPENDERS];     /* end of that entry's message         */
     int64_t old[MAX_APPENDERS];      /* boundary before this call           */
+    AppenderMeta *metas[MAX_APPENDERS]; /* opened by validation, used to publish */
     for (int i = 0; i < MAX_APPENDERS; i++) {
         max_pos[i] = OFFSET_NOT_SET;
         ends[i]    = OFFSET_NOT_SET;
+        metas[i]   = NULL;
         old[i]     = OFFSET_NOT_SET;
     }
 
@@ -288,6 +290,7 @@ static int archive_forward_variable(MmapqIndexedArchiver *a,
         int mrc = 0;
         AppenderMeta *m = get_appender_meta_rc(a, (uint8_t)aid, &mrc);
         if (m == NULL) return mrc;
+        metas[aid] = m;
         old[aid] = appender_meta_start_offset(m);
     }
 
@@ -313,9 +316,11 @@ static int archive_forward_variable(MmapqIndexedArchiver *a,
      * (litmus c54_case1_min vs c54_case1_line_after_raise). */
     for (int aid = 0; aid < MAX_APPENDERS; aid++) {
         if (ends[aid] == OFFSET_NOT_SET) continue;
-        int mrc = 0;
-        AppenderMeta *m = get_appender_meta_rc(a, (uint8_t)aid, &mrc);
-        if (m == NULL) return mrc;
+        /* The meta validated above, never a fresh open: the loop has no
+         * failure point, so it cannot stop after publishing some lanes
+         * (raised start_offset, unmoved start_index) with nothing to roll
+         * them back. */
+        AppenderMeta *m = metas[aid];
         /* CAND-49 §3.9 (D-G): the archive line takes the same candidate as
          * a max with its current value — never lowered, and nothing else
          * ever writes it (not the commit re-check min, not the rollback
@@ -897,6 +902,7 @@ int mmapq_indexed_archiver_print_summary(MmapqIndexedArchiver *a, char *sb, int 
             int64_t fis[4096];
             int n_fi = mmapqi_queue_files_get_payload_file_indices(
                 a->directory, a->queue_name, ids[k], fis, 4096);
+            if (n_fi < 0) APPEND("    (the queue directory could not be listed)\n");
             for (int j = 0; j < n_fi; j++)
                 APPEND("    payload_%u_%ld\n", (unsigned)ids[k], (long)fis[j]);
         }

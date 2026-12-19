@@ -49,6 +49,9 @@ jobs:
       - name: C test suite (normal and release-flags loops)
         working-directory: ${{ github.workspace }}/ws/mmapq
         run: bash scripts/test.sh
+      - name: Multiprocess suite (separate producer and consumer processes)
+        working-directory: ${{ github.workspace }}/ws/mmapq
+        run: bash test/multiprocess/test_multiprocess.sh
 
   gates:
     name: Gates (check_sync, GATE_SKIP==0)
@@ -105,7 +108,12 @@ jobs:
           path: ws/mmapq-py
           submodules: false
           token: ${{ secrets.MMAPQ_CI_TOKEN || github.token }}
-      - name: Pin wrappers' c/ to the mmapq SHA under test
+      # This job tests the wrappers against the mmapq SHA under test, so it
+      # replaces each wrapper's c/ with that SHA. check_sync's mirror check
+      # below therefore compares mmapq with copies of itself: it is not a
+      # gitlink check. The committed gitlinks are checked by Coherence's
+      # "Mirrors (committed gitlinks)" job (blocking on v* tags).
+      - name: Pin wrappers' c/ to the mmapq SHA under test (not a gitlink check)
         shell: bash
         run: |
           set -euo pipefail
@@ -434,6 +442,7 @@ jobs:
         run: |
           python3 test/release_controls.py
           bash test/archive_failure_probe.sh
+          bash test/mktsim_fatal_signal.sh
       - name: Run torture short gate
         working-directory: ${{ github.workspace }}/ws/mmapq
         env:

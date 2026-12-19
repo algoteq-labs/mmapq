@@ -23,9 +23,10 @@ obligation for every change to the archiver, the commit path, join, or
 ```
 
 How long it takes: TLC runs with `-workers auto`, so the time depends on the
-cores. The default tier (37 checks, about 700 million distinct states in
-all) took about 1 h 45 min on an 8-core i7-11800H laptop (2026-12-12) and
-takes several hours on 2 cores. Tier 2 adds nine longer checks, among them
+cores. The default tier (38 checks, about 710 million distinct states in
+all) took about 1 h 45 min on an 8-core i7-11800H laptop (2026-12-12, at
+37 checks; the 38th, `cand54l_intent_core_bounded_late`, adds about
+3 minutes) and takes several hours on 2 cores. Tier 2 adds nine longer checks, among them
 `cand31_bounded_late` (1 h 12 min on 2 cores), `cand35_bounded_listing` and
 the `cand54l_intent` family (hundreds of millions of states each); run it
 before a release, not routinely. The state files need disk space: point `out/` at a
@@ -73,7 +74,7 @@ be narrowed to the pre-CAS window.
 | Uncommitted iteration (CAND-49) | `IterateUncommitted` refills the pending set from the lane's surviving uncommitted positions at or above the archive line (`IterEffAoffChoices`: acquire si first, then the line — the D-G publication rule; the harmless early-line direction is a modelled nondeterministic choice) | the `_checked` iterator factories (snapshot at init; refill on yield) |
 | The pending flag (CAND-49) | `flag[a]` — the `last_pending_offset` tail; set only by `AppendUncommitted`, cleared on commit success/overtake and by `Crash`/`Join`; the set is uniform, the flag is modelled | `indexed_appender.c` `last_pending_offset` (§3.3/§3.4 double conjunct) |
 | The archive line (D-G) | `aoff[a]` — raised only by a forward archive (`Publish`/`Flush`, `Max2`); never lowered. `ArchiveLineMonotonic` pins it | `appender_meta.archive_offset` — see `doc/design/archive-boundaries.md` |
-| Commit intent (CAND-54; landed 2026-10-25 as `6ce02cf`; spec `audit/CAND-54-spec.md`) | `CommitIntent`: slow-path commit stores `intent[a]` before the pre-check (`SlowIntent`, c0), clears it last (`SlowClear`, c5; refusal path c5r); crash leaves it stale, `Join` clears it (plain). The re-list is decomposed (`RLoadSo` → `RLoadIntents` → [`RTail`] → `RScan` → `RCompute`) with `Bound` gaining the inflight term, the SH hold transcribed as the `UndoStart` mid-round guard; `WaitAssumption` is off. Amendment H (`MinSkipArchived`) was rejected. The implementation uses Amendment L. On the fired re-check the writer lowers the start offset without taking `archive.lock`. | the `indexed_appender.c` slow path + its `indexed_batch_appender.c` twin; the intent slot at appender-meta byte 24; `archivable_files_locked` load order; `reclaim_files` SH hold |
+| Commit intent (CAND-54; landed 2026-10-25 as `ee5a11d`; spec `audit/CAND-54-spec.md`) | `CommitIntent`: slow-path commit stores `intent[a]` before the pre-check (`SlowIntent`, c0), clears it last (`SlowClear`, c5; refusal path c5r); crash leaves it stale, `Join` clears it (plain). The re-list is decomposed (`RLoadSo` → `RLoadIntents` → [`RTail`] → `RScan` → `RCompute`) with `Bound` gaining the inflight term, the SH hold transcribed as the `UndoStart` mid-round guard; `WaitAssumption` is off. Amendment H (`MinSkipArchived`) was rejected. The implementation uses Amendment L. On the fired re-check the writer lowers the start offset without taking `archive.lock`. | the `indexed_appender.c` slow path + its `indexed_batch_appender.c` twin; the intent slot at appender-meta byte 24; `archivable_files_locked` load order; `reclaim_files` SH hold |
 
 **Abstractions.** Each appender owns a payload lane; a message occupies
 one position and ends at `p+1`; payload file `f` holds positions
@@ -222,6 +223,7 @@ is inert when its switches are FALSE: `current_no_undo` re-run on
 | `cand54l_clear_before_min` (L) | PASS | pass | 459,672,512 |
 | `cand54l_intent_core` / `cand54l_intent_hand_core` / `cand54l_clear_before_min_core` (L, tier-1 guards) | PASS | pass | 13,908,615 / 15,286,465 / 16,179,432 |
 | `cand54l_intent_core_refill` (L + uncommitted iteration, `IterateRefill = TRUE`; tier 1; + `ArchiveLineNeverDecreases`) | PASS | pass | 20,934,554 (58,481,899 generated, depth 79; 7 min 00 s on 2 cores, 2026-11-08) |
+| `cand54l_intent_core_bounded_late` (L + CAND-31's bounded live pass with the late tail read, `BoundedPass`/`LateSnap`; tier 1; + `PassWithinSnapshot`; single lane, see "CAND-31 together with CAND-54") | PASS | pass | 12,454,041 (34,819,006 generated; 2 min 48 s / 2 min 33 s on 2 cores, 2026-12-19) |
 | `cand35_bounded_listing_core` / `cand35_bounded_listing_hand_core` (the listing scan stops at the tail read after the intent loads, `ListingTail = "after_intents"`; tier 1) | PASS | pass | 24,483,862 / 26,189,727 (7 min 28 s / 9 min 11 s on 2 cores, 2026-12-04) |
 | `cand35_bounded_listing` (the same at the `cand54l_intent` bounds; tier 2) | PASS | pending | first run at the pre-release `--all` |
 | `cand35_bounded_listing_before_so` (mutant: the tail read before the `start_offset` loads) | FAIL | `NoLiveLoss` | — |
@@ -428,6 +430,51 @@ loaded, or its intent and pre-check come after the `start_offset` load —
 and the pre-check put its payload at or above that value, so its file is
 not listed.
 
+### CAND-31 together with CAND-54
+
+The C runs both at once: the archiver's bounded live pass (tail read after
+the fence) and the commit-intent protocol with amendment L.
+`cand54l_intent_core_bounded_late` checks that combination exhaustively at
+NA=1, NIdx=3, NPos=3: every intent-protocol invariant (`NoLiveLoss`,
+`NoOverwrite`, `HeadersReferenceMessages`, `NoDoubleCommit`,
+`ArchiveLineMonotonic`, `NoDeleteUnderPending`, `SoLeLine`) and
+`PassWithinSnapshot` hold. What that run does not show, and the argument
+that covers it:
+
+* **The fence is not exercised.** Its no-`ArchFence` twin also passes at
+  NA=1, so this run cannot see the archiver fence. The fence's job in the
+  bounded-pass proof is `I1`, which `cand31_bounded_late_nofence` checks
+  (FAIL without it) in the encoding without intents. `I1` is not an
+  invariant of the intent protocol: `cand54l_intent_core` with `I1` added
+  violates it within seconds (33,596 distinct states, 2026-12-19). There
+  the intent protocol's safety is `NoLiveLoss` and
+  `NoDeleteUnderPending`, so the combined check does not list `I1`. The C
+  keeps both fences.
+* **Two lanes are not checked exhaustively.** No two-lane exhaustive run of
+  the intent protocol has completed (see the coverage statement under
+  Results); a 10-minute simulation of the two-lane combination found
+  nothing, but neither did its no-fence twin, so that simulation has no
+  demonstrated power. The argument is per lane. The pass bound is a single
+  tail read, but each lane's boundary is lowered only by that lane's live
+  payloads, and a commit in lane B that lands after the tail is protected
+  by lane B's own steps: its intent store precedes its pre-check, the
+  pre-check compares against `max(start_offset, archive_offset)` (L(i)),
+  and its re-check min lowers lane B's boundary below its payload after
+  the header is published (L(iv), the min CAND-31's soundness rests on,
+  unchanged by L). Lane A's boundary, archive line and files are not
+  touched by any of those steps. A commit refused by the pre-check
+  publishes no header, so there is nothing to protect.
+* **The archive line.** The pass and its rollback only lower
+  `start_offset` and never write the line, which only a forward archive
+  raises, before the boundary (L(iii)). So `SoLeLine`
+  (`start_offset ≤ archive_offset`) and `ArchiveLineMonotonic` hold under
+  the bounded pass in any number of lanes; the combined run confirms both
+  at NA=1.
+
+So the combination is checked exhaustively for one lane and argued for
+more; it is not a two-lane proof. Recorded at the owner's ruling of
+2026-12-19 (no long model runs).
+
 ### CAND-33
 
 `cand33_arbitrary_commit`: a commit of an offset that was never appended
@@ -438,7 +485,7 @@ track to close CAND-33 for the plain appender.
 ### CAND-54: the commit intent and the two holes in the wait's replacement
 
 The CAND-54 protocol (spec `audit/CAND-54-spec.md`; landed 2026-10-25 as
-`6ce02cf`) replaces the deletion wait with a per-lane **commit intent** (an
+`ee5a11d`) replaces the deletion wait with a per-lane **commit intent** (an
 appender-meta slot stored before a slow commit's pre-check, released
 after the boundary repair) and a third term in the listing's bound
 (`min(start_offset, live_floor, inflight)`).
@@ -471,6 +518,30 @@ groups the loads and abstracts the initial mark. A single-lane run checks
 the order within that lane. It cannot establish equivalence for arbitrary
 multi-lane schedules. The file-growth lock is separate from the archive
 protocol and outside this model.
+
+Three more things the C does that the model does not:
+
+* **Listing failures.** The model's listing steps never fail (only the
+  archiver's live pass has `PassFail` / `AllowTimeout`). In the C a
+  failed lane discovery, tail search, header read or directory read
+  returns an error before any path is returned or unlinked, so a failure
+  can only shrink what a call deletes, never widen it. Those paths are
+  pinned by `test/archive_failure_probe.c` (listing, reclaim, and an
+  unlink failure partway), not by the model.
+* **The directory scan.** The C finds files by reading the queue
+  directory (`readdir`), concurrently with writers creating files and other
+  reclaimers deleting them. The model's file universe is its constants plus
+  deletion ghosts: the lister knows exactly which files exist. A scan that
+  misses a file only lists less. A name whose file a concurrent reclaimer
+  has just removed lists a path whose unlink then fails with `ENOENT`,
+  which reclaim tolerates; a dangling symlink with a queue file name is
+  listed and reclaim removes the link. The bound is computed from names
+  and indices either way, so neither lists a file the model's bound would
+  not.
+* **`archive.lock`'s open mode.** The C opens the lock file read-only and
+  creates it `0664`, so any user who can read it can take the lock. The
+  model has one lock with SH/EX semantics and no users or permissions;
+  `flock` semantics do not depend on the open mode.
 
 Amendment H (skip the min when the entry is archived, deciding under a
 brief SH hold) was modelled and **rejected** (reviewer, 2026-10-24): the

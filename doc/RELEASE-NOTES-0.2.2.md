@@ -34,9 +34,13 @@ queue indices alone cannot establish that every message survived.
 - Forward archiving now reads the tail once for its live-header pass.
   A stream of new commits cannot keep extending that pass. The same
   bound applies to the live-header scan used by `archivable_files` and
-  `reclaim_files`. File discovery scans the queue directory for existing
-  files instead of probing every historical file index. Variable-size
-  single-message queues and batch queues also scan for writer IDs.
+  `reclaim_files`. File discovery scans the queue directory for file
+  names instead of probing every historical file index. It matches the
+  names the queue writes and does not check each target, so a dangling
+  symbolic link with a queue file name is listed, and reclamation removes
+  the link. Keep only library-created files in the queue directory.
+  Variable-size single-message queues and batch queues also scan for
+  writer IDs.
   Reclamation can repeat the listing as its output buffer grows.
   Work depends on the live headers and the files present.
 - A directory read failure now returns `MMAPQ_EIO` (−10) instead of a
@@ -44,6 +48,9 @@ queue indices alone cannot establish that every message survived.
   and reclamation also report `MMAPQ_ENOMEM` for allocation failure.
   This includes failures opening queue or writer metadata before
   the listing starts. Treat a failure separately from a successful empty result.
+  A directory and queue name whose path exceeds 4095 bytes returns
+  `MMAPQ_EIO` (as the system's `ENAMETOOLONG` would). Previously the
+  truncated path could read as a missing queue and yield zero.
 - Archivers and listers open `archive.lock` read-only. They request mode
   `0664` on creation, subject to the umask. Different users can share the
   lock if permissions allow. Restrict access to the queue directory.
@@ -93,8 +100,11 @@ measured iterations per run on `/tmp`.
 | Rust batch | External sync | 259 | 260.5 |
 
 The largest increase was 1.5 ns for Rust batch with external synchronous
-mapping. All seven C hot loops matched the 0.2.1 instruction counts per
-call under Callgrind. File growth takes a lock only when extending a file,
+mapping. All seven C hot loops (append, busy and idle poll, read, batch
+append, batch poll, batch read) executed the same number of instructions
+per call as in 0.2.1, counted with Callgrind on the release candidate. The
+harness is the reviewers' release check and is not shipped in the
+repository. File growth takes a lock only when extending a file,
 so steady-state measurements do not describe the cost of growth.
 
 In a separate C append test without a concurrent reader, one writer

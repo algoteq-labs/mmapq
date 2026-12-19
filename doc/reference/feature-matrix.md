@@ -156,6 +156,27 @@ deletion, since an offset alone does not account for live data and commit
 intent. The generated declaration inventory below includes raw bindings
 and does not guarantee a public wrapper method.
 
+## C functions without a binding counterpart
+
+Every public C function that `mmapq-rs/src/ffi.rs` does not declare, and
+why. A wrapper exposes a function only where a Rust or Python caller needs
+it; the rows below are deliberate, not gaps. (The archiver boundary
+methods are in the table above; `mmapq_mutable_batch_get_checked` is under
+Hardening APIs.)
+
+| C function | What it is for | Rust | Python |
+|---|---|---|---|
+| `mmapq_batch_iterator_has_current_ffi`, `mmapq_batch_iterator_next_payload_position_ffi`, `mmapq_batch_iterator_exhaust` | Helpers for a C caller that steps a raw batch iterator with `advance()` | Not needed: both bindings step with the checked `mmapq_batch_iterator_next` (message, exhausted or error) | Same |
+| `mmapq_runtime_unregister` | Unregister an executable; callable only on the runtime thread | Use `mmapq_runtime_unregister_and_wait` (bound), the cross-thread form | No runtime API |
+| `mmapq_deregister_executable_create`, `mmapq_deregister_executable_create_with_free` | Building blocks of the cross-thread unregister handshake, for C code that writes its own executables | Not exposed: Rust registers no custom executables | No runtime API |
+| `mmapq_runtime_get_instance` | Get or create a named runtime singleton | `Runtime::region_mapper()` and `Runtime::metrics_processor()` give the two singletons the library uses | Managed internally |
+| `mmapq_min_ring_size` | Smallest ring size for a region size | `ring_size` is a parameter (default 4); the C factory refuses a smaller ring with `MMAPQ_EINVAL` | Same |
+| `mmapq_indexed_batch_appender_create_with_id` | Batch appender with a chosen ID | `IndexedBatchQueue::create_appender_with_id` (via the batch queue factory) | `IndexedBatchQueue.create_appender_with_id` |
+| `mmapq_indexed_reader_has_entry`, `mmapq_indexed_batch_reader_has_entry` (inline) | `entry_status() == AVAILABLE` | Use `entry_status` | Use `entry_status` |
+| `mmapq_version` (inline) | The C library version string | The crate version (the freeze sets it equal; `check_published_urls.sh` ties the versions) | `mmapq.__version__` |
+| `mmapq_spin_hint`, `mmapq_monotonic_nanos` (inline) | PAUSE/YIELD in spin loops; a monotonic clock | The standard library (`std::hint::spin_loop`, `std::time::Instant`) | `time.monotonic_ns()` |
+| `mmapq_thread_set_name`, `mmapq_thread_set_affinity`, `mmapq_thread_set_affinity_of` (inline) | Name or pin a `pthread_t` | The runtime's own thread: `RuntimeConfig::name`, `Runtime::set_affinity`; other threads: the OS or standard library | `os.sched_setaffinity` for the process |
+
 ## Operator tooling (C repo)
 
 Python's `tests/test_admin.py` exercises the admin functions and CLI

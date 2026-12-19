@@ -26,16 +26,21 @@ class Publication(unittest.TestCase):
 
     def test_symbols(self):
         (self.rs / 'src/ffi.rs').write_text('extern "C" {\n    pub fn probe();\n}\n')
-        (self.py / 'setup.py').write_text('int probe(void);\n')
+        (self.py / 'setup.py').write_text('ffi.cdef("""\nint probe(void);\n""")\n')
         header = self.core / 'include/public.h'
         for decl, rc in [('int probe(void);', 0), ('/* int probe(void); */', 1),
                          ('#if 0\nint probe(void);\n#endif', 1), ('int probe;', 1)]:
             with self.subTest(decl=decl):
                 header.write_text(decl + '\n')
                 self.assertEqual(self.gate('check_binding_symbols.sh').returncode, rc)
+        # A setup.py with no ffi.cdef block yields no declarations: refused,
+        # never read as "nothing to check".
+        header.write_text('int probe(void);\n')
+        (self.py / 'setup.py').write_text('int probe(void);\n')
+        self.assertEqual(self.gate('check_binding_symbols.sh').returncode, 1)
 
     def test_urls(self):
-        for name in ['mmapq/include/mmap_platform.h', 'mmapq-rs/Cargo.toml',
+        for name in ['mmapq/include/mmap_platform.h', 'mmapq/CMakeLists.txt', 'mmapq-rs/Cargo.toml',
                      'mmapq-rs/README.md', 'mmapq-py/README.md', 'mmapq-py/.gitmodules',
                      'mmapq-py/src/mmapq/_version.py', 'mmapq-py/pyproject.toml', 'mmapq-py/setup.py']:
             (self.root / name).parent.mkdir(parents=True, exist_ok=True)

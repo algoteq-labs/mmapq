@@ -43,24 +43,47 @@ extract_ffi_fns() {
     ' "$1"
 }
 
-# Extract function names from setup.py cdef
+# Extract function names from setup.py's ffi.cdef("""...""") block: every
+# top-level declaration statement (outside braces, not a typedef, struct,
+# enum, union or extern "Python" callback) that has a parameter list; the
+# name is the identifier right before its first "(". No return-type list:
+# any return type (MmapqPollResult, MmapqReadingContext *, const void *, …)
+# is extracted, so no declaration escapes the check.
 extract_cdef_fns() {
     awk '
-    /^[[:space:]]*(int|void|int32_t|int64_t|uint8_t|uint16_t|uint32_t|uint64_t|char|unsigned|NextMove|PollResult|BatchPollResult|BatchEntryStatus|EntryStatus|ssize_t|size_t|uintptr_t|const|int32_t|int64_t)[ *]+[a-zA-Z_][a-zA-Z0-9_]*\(/ {
-        line = $0
-        sub(/^[[:space:]]*/, "", line)
-        idx = index(line, "(")
-        if (idx > 0) {
-            before = substr(line, 1, idx - 1)
-            split(before, words, /[ *]+/)
-            name = words[1]
-            for (i = 2; i <= length(words); i++) {
-                if (words[i] != "") name = words[i]
-            }
-            gsub(/[^a-zA-Z0-9_]/, "", name)
-            if (name != "" && name !~ /^(if|while|for|return|typedef|struct|union|enum)$/)
-                print name
+    /ffi\.cdef\("""/ { inb = 1; sub(/.*ffi\.cdef\("""/, ""); }
+    inb && /"""\)/   { sub(/""".*/, ""); text = text $0 "\n"; inb = 0; next }
+    inb               { text = text $0 "\n" }
+    END {
+        # strip comments
+        out = ""; n = length(text); i = 1
+        while (i <= n) {
+            c = substr(text, i, 2)
+            if (c == "/*") { j = index(substr(text, i + 2), "*/"); i = (j ? i + j + 3 : n + 1); out = out " "; continue }
+            if (c == "//") { j = index(substr(text, i), "\n"); i = (j ? i + j - 1 : n + 1); continue }
+            out = out substr(text, i, 1); i++
         }
+        # split top-level statements on ";" (braces nest)
+        depth = 0; st = ""; braced = 0; n = length(out)
+        for (i = 1; i <= n; i++) {
+            ch = substr(out, i, 1)
+            if (ch == "{") { depth++; braced = 1; continue }
+            if (ch == "}") { if (depth > 0) depth--; continue }
+            if (depth > 0) continue
+            if (ch == ";") { emit(st, braced); st = ""; braced = 0; continue }
+            st = st (ch == "\n" || ch == "\t" ? " " : ch)
+        }
+    }
+    function emit(s, braced,   p, pre) {
+        gsub(/^ +| +$/, "", s)
+        if (s == "" || braced) return
+        if (s ~ /^(typedef|struct|enum|union|#)/ || s ~ /^extern +"Python"/) return
+        p = index(s, "(")
+        if (p == 0) return
+        pre = substr(s, 1, p - 1)
+        sub(/ +$/, "", pre)
+        if (match(pre, /[A-Za-z_][A-Za-z0-9_]*$/) == 0) return
+        print substr(pre, RSTART, RLENGTH)
     }
     ' "$1"
 }
@@ -73,6 +96,12 @@ main() {
     extract_ffi_fns "$FFI_RS" | sort -u > "$TMP_FFI" || return 1
     extract_cdef_fns "$SETUP_PY" | sort -u > "$TMP_CDEF" || return 1
     [ -s "$TMP_FFI" ] || { echo "ERROR: no Rust declarations" >&2; return 1; }
+    # An empty extraction from a real setup.py means its cdef block moved or
+    # changed shape: refuse rather than check nothing. (/dev/null = no
+    # Python side, used by the self-test.)
+    if [ "$SETUP_PY" != /dev/null ] && [ ! -s "$TMP_CDEF" ]; then
+        echo "ERROR: no ffi.cdef declarations found in $SETUP_PY" >&2; return 1
+    fi
     : > "$src"
     for hdr in "$INCLUDE_DIR"/*.h "$TOOLS_INCLUDE_DIR"/*.h; do
         [ -f "$hdr" ] || continue
@@ -132,19 +161,47 @@ extern "C" {
 }
 EOF
 
-    local pass_exit=0 fail_exit=0 tools_exit=0 notools_exit=0
+    # cdef cases: a public function with a struct-pointer return type
+    # passes; a non-public one with a return type outside any list fails.
+    cat > "$td/include/public.h" << 'HDR'
+int indexed_queue_create(void *a, void *b);
+typedef struct Ctx Ctx;
+Ctx *ctx_read(int i);
+HDR
+    cat > "$td/ffi/cdef_pass.py" << 'PY'
+ffi.cdef("""
+    /* a comment with a call() in it */
+    typedef struct Ctx Ctx;
+    typedef struct { int a; void (*cb)(int); } Holder;
+    Ctx *ctx_read(
+        int i);
+""")
+PY
+    cat > "$td/ffi/cdef_fail.py" << 'PY'
+ffi.cdef("""
+    Ctx *ctx_read(int i);
+    MmapqPollResult hidden_internal(int);
+""")
+PY
+
+    local pass_exit=0 fail_exit=0 tools_exit=0 notools_exit=0 cpass_exit=0 cfail_exit=0
 
     INCLUDE_DIR="$td/include" TOOLS_INCLUDE_DIR="$td/none" FFI_RS="$td/ffi/pass.rs" SETUP_PY=/dev/null main && pass_exit=0 || pass_exit=1
     INCLUDE_DIR="$td/include" TOOLS_INCLUDE_DIR="$td/none" FFI_RS="$td/ffi/fail.rs" SETUP_PY=/dev/null main && fail_exit=0 || fail_exit=1
     INCLUDE_DIR="$td/include" TOOLS_INCLUDE_DIR="$td/tools" FFI_RS="$td/ffi/tools.rs" SETUP_PY=/dev/null main && tools_exit=0 || tools_exit=1
     INCLUDE_DIR="$td/include" TOOLS_INCLUDE_DIR="$td/none" FFI_RS="$td/ffi/tools.rs" SETUP_PY=/dev/null main 2>/dev/null && notools_exit=0 || notools_exit=1
+    INCLUDE_DIR="$td/include" TOOLS_INCLUDE_DIR="$td/none" FFI_RS="$td/ffi/pass.rs" SETUP_PY="$td/ffi/cdef_pass.py" main && cpass_exit=0 || cpass_exit=1
+    INCLUDE_DIR="$td/include" TOOLS_INCLUDE_DIR="$td/none" FFI_RS="$td/ffi/pass.rs" SETUP_PY="$td/ffi/cdef_fail.py" main 2>/dev/null && cfail_exit=0 || cfail_exit=1
 
     echo "  self-test pass case: $([ "$pass_exit" -eq 0 ] && echo 'OK' || echo 'FAIL')"
     echo "  self-test fail case: $([ "$fail_exit" -eq 1 ] && echo 'OK' || echo 'FAIL')"
     echo "  self-test tools-header case: $([ "$tools_exit" -eq 0 ] && echo 'OK' || echo 'FAIL')"
     echo "  self-test tools-header absent case: $([ "$notools_exit" -eq 1 ] && echo 'OK' || echo 'FAIL')"
+    echo "  self-test cdef public, pointer return: $([ "$cpass_exit" -eq 0 ] && echo 'OK' || echo 'FAIL')"
+    echo "  self-test cdef non-public, unlisted return type: $([ "$cfail_exit" -eq 1 ] && echo 'OK' || echo 'FAIL')"
 
-    if [ "$pass_exit" -eq 0 ] && [ "$fail_exit" -eq 1 ] && [ "$tools_exit" -eq 0 ] && [ "$notools_exit" -eq 1 ]; then
+    if [ "$pass_exit" -eq 0 ] && [ "$fail_exit" -eq 1 ] && [ "$tools_exit" -eq 0 ] && [ "$notools_exit" -eq 1 ] \
+       && [ "$cpass_exit" -eq 0 ] && [ "$cfail_exit" -eq 1 ]; then
         echo "self-test: PASS"
         return 0
     else

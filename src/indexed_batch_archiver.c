@@ -241,10 +241,12 @@ static int archive_forward(MmapqIndexedBatchArchiver *a,
     int32_t counts[MAX_APPENDERS];   /* message count of that batch         */
     int64_t ends[MAX_APPENDERS];     /* position after that batch           */
     int64_t old[MAX_APPENDERS];      /* boundary before this call           */
+    AppenderMeta *metas[MAX_APPENDERS]; /* opened by validation, used to publish */
     for (int i = 0; i < MAX_APPENDERS; i++) {
         max_pos[i] = OFFSET_NOT_SET;
         counts[i]  = 0;
         ends[i]    = OFFSET_NOT_SET;
+        metas[i]   = NULL;
         old[i]     = OFFSET_NOT_SET;
     }
 
@@ -297,6 +299,7 @@ static int archive_forward(MmapqIndexedBatchArchiver *a,
         int mrc = 0;
         AppenderMeta *m = get_appender_meta_rc(a, (uint8_t)aid, &mrc);
         if (m == NULL) return mrc;
+        metas[aid] = m;
         old[aid] = appender_meta_start_offset(m);
     }
 
@@ -318,9 +321,11 @@ static int archive_forward(MmapqIndexedBatchArchiver *a,
      * pair). */
     for (int aid = 0; aid < MAX_APPENDERS; aid++) {
         if (ends[aid] == OFFSET_NOT_SET) continue;
-        int mrc = 0;
-        AppenderMeta *m = get_appender_meta_rc(a, (uint8_t)aid, &mrc);
-        if (m == NULL) return mrc;
+        /* The meta validated above, never a fresh open: the loop has no
+         * failure point, so it cannot stop after publishing some lanes
+         * (raised start_offset, unmoved start_index) with nothing to roll
+         * them back. */
+        AppenderMeta *m = metas[aid];
         /* CAND-49 §3.9 (D-G): the archive line takes the same candidate as
          * a max with its current value — never lowered, and nothing else
          * ever writes it. Single writer under archive.lock EX (I6).

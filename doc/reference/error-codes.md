@@ -22,7 +22,7 @@ error, or on-disk corruption — retrying the identical call fails again.
 | `MMAPQ_EIDCONFLICT` | -8 | Requested appender ID already in use (a killed writer's lane stays taken until it is released for the dead process: `mmapq-ids --unset`, or the bindings' `release_dead_appender_id`) | No — release the ID first | `MmapError::IdConflict` | `AppenderIdConflictError` |
 | `MMAPQ_ENOMEM` | -9 | Internal allocation failure | Back off; do not retry in a hot loop | `MmapError::OutOfMemory` | `MmapOutOfMemoryError` |
 | `MMAPQ_EIO` | -10 | I/O error on a queue file or directory: a write failed, or it cannot be created or opened (permission denied, a path component that is not a directory, a read-only or full filesystem, a filesystem without shared `mmap`) | After fixing the cause | `MmapError::Eio` | `MmapqError` |
-| `MMAPQ_ENOTREADY` | -11 | Meta file exists but is not yet fully initialised (a concurrent creator is still writing it) | **Yes** — transient | `MmapError::NotReady` | `MmapqError` |
+| `MMAPQ_ENOTREADY` | -11 | Meta file exists but is not yet fully initialised (a concurrent creator is still writing it) | **Yes** — transient | `MmapError::NotReady` | `QueueNotReadyError` (`ArchiveOpenNotReadyError` from an archive open; both subclasses of `MmapqError`) |
 | `MMAPQ_ECALLBACK` | -12 | The appender-ID mapper callback aborted a transfer; cleanup completed | No — the transfer stopped cleanly | `MmapError::CallbackAborted` | `MmapqError` |
 
 Notes:

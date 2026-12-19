@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # api_surface.sh — cross-reference binding symbols against C headers.
 #
-# Three sections:
+# Default mode is an informational report (it says so on its first line and
+# always exits 0). Three sections:
 #   SECTION 1: ffi.rs declarations with call-site counts
 #   SECTION 2: setup.py cdef declarations
 #   SECTION 3: headers with zero binding usage
@@ -102,7 +103,12 @@ if [ "${1:-}" = "--presence-matrix" ]; then
 fi
 
 # ── Default mode ─────────────────────────────────────────────────────────────
+# Informational: counts and listings, no comparison and no failing exit. The
+# gates are --linker and --presence-matrix (both run by check_sync.sh).
 
+echo "api_surface.sh: INFORMATIONAL report, not a gate (exit 0 whatever it lists)."
+echo "Gates: --linker (exported symbols prefixed) and --presence-matrix (feature-matrix.md), run by check_sync.sh."
+echo ""
 # SECTION 1: ffi.rs declarations with call-site counts
 echo "=== ffi.rs declarations ==="
 echo -e "function\tcallers-rs\tdeclared-py"

@@ -17,6 +17,11 @@
 #      agree. The registries render these READMEs, so a released package must
 #      not link to a moving `main`. Links are rewritten only by
 #      scripts/pin_readme_links.sh (freeze: the tag; dev bump: main).
+#   4. The C build metadata carries the same version: CMake's
+#      `project(mmapq VERSION X.Y.Z)` (which becomes pkg-config's Version:
+#      in mmapq.pc) equals MMAPQ_VERSION_MAJOR.MINOR.PATCH, and both equal
+#      MMAPQ_VERSION_STR without its `-dev` suffix. The freeze bumps these by
+#      hand, so a missed one would ship a mis-versioned mmapq.pc.
 #
 # FAILS-CLOSED: if any declared input file is absent, this exits non-zero.
 # The two arms share one registry entry so both get the same absent-input
@@ -36,8 +41,8 @@
 # hostname sweeps — they scan only the PUBLISHED files and never their own
 # source.
 #
-# Usage: bash scripts/check_published_urls.sh            # all three arms
-#        bash scripts/check_published_urls.sh --self-test  # arm 3 on fixtures
+# Usage: bash scripts/check_published_urls.sh            # all four arms
+#        bash scripts/check_published_urls.sh --self-test  # arms 3 and 4 on fixtures
 set -uo pipefail
 export LC_ALL=C
 
@@ -93,7 +98,38 @@ check_readme_pins() {
     return "$bad"
 }
 
-# ── --self-test: arm 3 on fixtures, every outcome pinned ───────────────────
+# ── Arm 4 (a function, for --self-test) ────────────────────────────────────
+# check_c_version MMAPQ_DIR — 0 if CMakeLists.txt's project VERSION, the
+# header's MAJOR.MINOR.PATCH and MMAPQ_VERSION_STR (minus "-dev") agree.
+check_c_version() {
+    local d="$1" cm hdr cmake str mmp f bad=0
+    cm="$d/CMakeLists.txt"; hdr="$d/include/mmap_platform.h"
+    for f in "$cm" "$hdr"; do
+        if [ ! -f "$f" ]; then
+            echo "ERROR: missing $f (cannot verify the C version metadata)" >&2
+            bad=1
+        fi
+    done
+    [ "$bad" -eq 0 ] || return 1
+    # project(mmapq ... VERSION X.Y.Z ...), possibly over several lines
+    cmake=$(awk '/^[[:space:]]*project[[:space:]]*\(/ {p = 1} p {print} p && /\)/ {exit}' "$cm" |
+            tr '\n' ' ' | sed -nE 's/.*[[:space:]]VERSION[[:space:]]+([0-9]+\.[0-9]+\.[0-9]+)([[:space:]]|\)).*/\1/p')
+    mmp=$(awk '/^#define[[:space:]]+MMAPQ_VERSION_(MAJOR|MINOR|PATCH)[[:space:]]/ {v[$2] = $3}
+               END {if (("MMAPQ_VERSION_MAJOR" in v) && ("MMAPQ_VERSION_MINOR" in v) && ("MMAPQ_VERSION_PATCH" in v))
+                        print v["MMAPQ_VERSION_MAJOR"] "." v["MMAPQ_VERSION_MINOR"] "." v["MMAPQ_VERSION_PATCH"]}' "$hdr")
+    str=$(grep -m1 -E '^#define[[:space:]]+MMAPQ_VERSION_STR[[:space:]]' "$hdr" | sed -E 's/^[^"]*"([^"]*)".*/\1/')
+    if [ -z "$cmake" ] || [ -z "$mmp" ] || ! echo "$str" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+(-dev)?$'; then
+        echo "ERROR: unreadable C version metadata: CMake '$cmake', MAJOR.MINOR.PATCH '$mmp', MMAPQ_VERSION_STR '$str'" >&2
+        return 1
+    fi
+    if [ "$cmake" != "$mmp" ] || [ "$cmake" != "${str%-dev}" ]; then
+        echo "ERROR: C version metadata disagrees: CMake project VERSION '$cmake' (mmapq.pc), MAJOR.MINOR.PATCH '$mmp', MMAPQ_VERSION_STR '$str'" >&2
+        return 1
+    fi
+    return 0
+}
+
+# ── --self-test: arms 3 and 4 on fixtures, every outcome pinned ────────────
 self_test() {
     local T fails=0 cases=0
     T=$(mktemp -d)
@@ -148,11 +184,29 @@ self_test() {
             expect "accept $target$suffix" 0
         done
     done
+    cv() {   # cv NAME 0|1 CMAKE_VERSION MAJOR MINOR PATCH STR
+        cases=$((cases + 1))
+        rm -rf "$T/c"; mkdir -p "$T/c/include"
+        printf 'cmake_minimum_required(VERSION 3.16)\nproject(mmapq\n    VERSION %s\n    LANGUAGES C\n)\n' "$3" > "$T/c/CMakeLists.txt"
+        printf '#define MMAPQ_VERSION_MAJOR %s\n#define MMAPQ_VERSION_MINOR %s\n#define MMAPQ_VERSION_PATCH %s\n#define MMAPQ_VERSION_STR "%s"\n' "$4" "$5" "$6" "$7" > "$T/c/include/mmap_platform.h"
+        local got=0
+        check_c_version "$T/c" >/dev/null 2>&1 || got=1
+        if [ "$got" -eq "$2" ]; then echo "  ok   $1"; else echo "  FAIL $1 (exit $got, expected $2)"; fails=$((fails + 1)); fi
+    }
+    cv "C version: dev, all agree: pass"                0 0.2.2 0 2 2 0.2.2-dev
+    cv "C version: release, all agree: pass"            0 0.2.2 0 2 2 0.2.2
+    cv "C version: CMake behind the header: refused"    1 0.2.1 0 2 2 0.2.2
+    cv "C version: PATCH macro behind: refused"         1 0.2.2 0 2 1 0.2.2
+    cv "C version: string ahead: refused"               1 0.2.2 0 2 2 0.2.3-dev
+    cv "C version: malformed string: refused"           1 0.2.2 0 2 2 0.2.2rc1
+    rm -rf "$T/c"; mkdir -p "$T/c/include"; printf '#define MMAPQ_VERSION_STR "0.2.2"\n' > "$T/c/include/mmap_platform.h"
+    cases=$((cases + 1))
+    if check_c_version "$T/c" >/dev/null 2>&1; then echo "  FAIL C version: missing CMakeLists.txt (exit 0, expected 1)"; fails=$((fails + 1)); else echo "  ok   C version: missing CMakeLists.txt: refused"; fi
     if [ "$fails" -eq 0 ]; then
-        echo "PASS: README link-pin self-test ($cases cases)"
+        echo "PASS: README link-pin and C version self-test ($cases cases)"
         return 0
     fi
-    echo "FAIL: README link-pin self-test: $fails of $cases cases wrong" >&2
+    echo "FAIL: README link-pin and C version self-test: $fails of $cases cases wrong" >&2
     return 1
 }
 
@@ -217,8 +271,13 @@ if ! check_readme_pins "$ROOT"; then
     bad=1
 fi
 
+# ── Arm 4: C build metadata (CMake, pkg-config) carries the same version ───
+if ! check_c_version "$ROOT/mmapq"; then
+    bad=1
+fi
+
 if [ "$bad" -eq 0 ]; then
-    echo "PASS: all submodule URLs are relative; no internal hostname in published files; README links match the package version"
+    echo "PASS: all submodule URLs are relative; no internal hostname in published files; README links match the package version; C build metadata matches MMAPQ_VERSION_STR"
     exit 0
 fi
 exit 1

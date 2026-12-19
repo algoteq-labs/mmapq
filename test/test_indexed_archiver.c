@@ -3411,6 +3411,146 @@ void test_c60_archivable_checked_sticky_is_stable(void)
     mmapq_indexed_archiver_close(arch);
 }
 
+/* ── Second release review (RCR-03, RCR-10, RCR-20) ──────────────────────── */
+
+/* RCR-03: the reader contract after a full archive (include/indexed_reader.h,
+ * guide 04). Tuples are (start_index, last_index): (0,0); archive(1) →
+ * reused reader cached (1,0), fresh reader (1,-1) with last_error 0; one
+ * more append → both (1,1). */
+void test_r2_last_index_after_full_archive(void)
+{
+    MmapqIndexedAppender *a = create_archivable_appender();
+    TEST_ASSERT_NOT_NULL(a);
+    TEST_ASSERT_EQUAL_INT64(0, mmapq_indexed_appender_append(a, "x", 1));
+
+    MmapqIndexedReader *cached = NULL, *fresh = NULL;
+    TEST_ASSERT_EQUAL_INT(0,
+        mmapq_indexed_reader_create(DIR, QUEUE, RING_SZ, TIMEOUT, rt, &cached));
+    TEST_ASSERT_EQUAL_INT64(0, mmapq_indexed_reader_start_index(cached));
+    TEST_ASSERT_EQUAL_INT64(0, mmapq_indexed_reader_last_index(cached));
+
+    MmapqIndexedArchiver *arch = NULL;
+    TEST_ASSERT_EQUAL_INT(0,
+        mmapq_indexed_archiver_create(DIR, QUEUE, RING_SZ, rt, &arch));
+    TEST_ASSERT_EQUAL_INT(0, mmapq_indexed_archiver_archive_up_to_index(arch, 1));
+
+    TEST_ASSERT_EQUAL_INT(0,
+        mmapq_indexed_reader_create(DIR, QUEUE, RING_SZ, TIMEOUT, rt, &fresh));
+    TEST_ASSERT_EQUAL_INT64(1, mmapq_indexed_reader_start_index(cached));
+    TEST_ASSERT_EQUAL_INT64(0, mmapq_indexed_reader_last_index(cached));
+    TEST_ASSERT_EQUAL_INT64(1, mmapq_indexed_reader_start_index(fresh));
+    TEST_ASSERT_EQUAL_INT64(-1, mmapq_indexed_reader_last_index(fresh));
+    TEST_ASSERT_EQUAL_INT(0, mmapq_indexed_reader_last_error(fresh));
+
+    TEST_ASSERT_EQUAL_INT64(1, mmapq_indexed_appender_append(a, "y", 1));
+    TEST_ASSERT_EQUAL_INT64(1, mmapq_indexed_reader_last_index(cached));
+    TEST_ASSERT_EQUAL_INT64(1, mmapq_indexed_reader_last_index(fresh));
+    TEST_ASSERT_EQUAL_INT64(1, mmapq_indexed_reader_start_index(cached));
+    TEST_ASSERT_EQUAL_INT64(1, mmapq_indexed_reader_start_index(fresh));
+
+    mmapq_indexed_reader_close(cached);
+    mmapq_indexed_reader_close(fresh);
+    mmapq_indexed_archiver_close(arch);
+    mmapq_indexed_appender_close(a);
+}
+
+static void r2_pwrite_queue_meta_i32(int32_t off, int32_t v)
+{
+    char path[512];
+    snprintf(path, sizeof(path), "%s/%s/meta", DIR, QUEUE);
+    int fd = open(path, O_WRONLY);
+    TEST_ASSERT_TRUE(fd >= 0);
+    TEST_ASSERT_EQUAL_INT((int)sizeof v, (int)pwrite(fd, &v, sizeof v, off));
+    close(fd);
+}
+
+/* RCR-10: MMAPQ_ESCHEMA and MMAPQ_ECORRUPT are final on an archiver object —
+ * every later call of every entry point reports them, even after the meta
+ * file is repaired; a new archiver sees the repaired queue. */
+void test_r2_archiver_final_errors_repeat(void)
+{
+    char dir_path[512];
+    snprintf(dir_path, sizeof(dir_path), "%s/%s", DIR, QUEUE);
+    mkdir(dir_path, 0775);
+    QueueMeta *m = NULL;
+    TEST_ASSERT_EQUAL_INT(0, mmapqi_queue_meta_open_rw(DIR, QUEUE, 0,
+        REGION_SZ, MAX_FILE, 1, QUEUE_TYPE_BATCH, &m));
+    mmapqi_queue_meta_close(m);
+
+    char mark[] = "/tmp/mmap_test_arch/payload_0_0";
+    char *marks[1] = { mark };
+    char *paths[4] = {0};
+    int out = 0;
+    MmapqIndexedArchiver *arch = tiny_archiver();
+    for (int round = 0; round < 2; round++) {
+        TEST_ASSERT_EQUAL_INT(MMAPQ_ESCHEMA,
+            mmapq_indexed_archiver_archivable_files(arch, paths, 4));
+        TEST_ASSERT_EQUAL_INT(MMAPQ_ESCHEMA,
+            mmapq_indexed_archiver_reclaim_files(arch, marks, 1));
+        TEST_ASSERT_EQUAL_INT(MMAPQ_ESCHEMA,
+            mmapq_indexed_archiver_archive_up_to_index(arch, 1));
+        TEST_ASSERT_EQUAL_INT(MMAPQ_ESCHEMA,
+            mmapq_indexed_archiver_archivable_checked(arch, &out));
+    }
+    mmapq_indexed_archiver_close(arch);
+    cleanup();
+
+    MmapqIndexedAppender *a = create_archivable_appender();
+    TEST_ASSERT_NOT_NULL(a);
+    TEST_ASSERT_EQUAL_INT64(0, mmapq_indexed_appender_append(a, "x", 1));
+    mmapq_indexed_appender_close(a);
+    r2_pwrite_queue_meta_i32(QUEUE_META_REGION_SIZE_OFFSET, 3);
+    arch = tiny_archiver();
+    TEST_ASSERT_EQUAL_INT(MMAPQ_ECORRUPT,
+        mmapq_indexed_archiver_archivable_files(arch, paths, 4));
+    r2_pwrite_queue_meta_i32(QUEUE_META_REGION_SIZE_OFFSET, REGION_SZ);
+    for (int round = 0; round < 2; round++) {
+        TEST_ASSERT_EQUAL_INT(MMAPQ_ECORRUPT,
+            mmapq_indexed_archiver_archivable_files(arch, paths, 4));
+        TEST_ASSERT_EQUAL_INT(MMAPQ_ECORRUPT,
+            mmapq_indexed_archiver_reclaim_files(arch, marks, 1));
+        TEST_ASSERT_EQUAL_INT(MMAPQ_ECORRUPT,
+            mmapq_indexed_archiver_archive_up_to_index(arch, 1));
+        TEST_ASSERT_EQUAL_INT(MMAPQ_ECORRUPT,
+            mmapq_indexed_archiver_archivable_checked(arch, &out));
+    }
+    mmapq_indexed_archiver_close(arch);
+    arch = tiny_archiver();
+    TEST_ASSERT_EQUAL_INT(0, mmapq_indexed_archiver_archivable_checked(arch, &out));
+    TEST_ASSERT_EQUAL_INT(1, out);
+    TEST_ASSERT_EQUAL_INT(0, mmapq_indexed_archiver_archive_up_to_index(arch, 1));
+    mmapq_indexed_archiver_close(arch);
+}
+
+/* RCR-20: print_summary's payload list parses names as the listing does —
+ * only the canonical spelling counts. Base (sscanf "payload_%u_%ld"):
+ * payload_00_77 printed as payload_0_77, payload_0_077 as payload_0_77,
+ * and an overflowing index as LONG_MAX. */
+void test_r2_print_summary_parses_names_as_listing(void)
+{
+    MmapqIndexedAppender *a = create_archivable_appender();
+    TEST_ASSERT_NOT_NULL(a);
+    TEST_ASSERT_EQUAL_INT64(0, mmapq_indexed_appender_append(a, "x", 1));
+    mmapq_indexed_appender_close(a);
+    const char *bogus[] = { "payload_00_77", "payload_0_077",
+                            "payload_0_99999999999999999999", "payload_0_+7" };
+    for (size_t i = 0; i < sizeof bogus / sizeof bogus[0]; i++) {
+        char p[512];
+        snprintf(p, sizeof p, "%s/%s/%s", DIR, QUEUE, bogus[i]);
+        int fd = open(p, O_CREAT | O_WRONLY, 0664);
+        TEST_ASSERT_TRUE(fd >= 0);
+        close(fd);
+    }
+    MmapqIndexedArchiver *arch = tiny_archiver();
+    char sb[8192];
+    TEST_ASSERT_GREATER_THAN(0, mmapq_indexed_archiver_print_summary(arch, sb, (int)sizeof sb));
+    TEST_ASSERT_NOT_NULL(strstr(sb, "payload_0_0\n"));
+    TEST_ASSERT_NULL(strstr(sb, "payload_0_77"));
+    TEST_ASSERT_NULL(strstr(sb, "payload_0_7\n"));
+    TEST_ASSERT_NULL(strstr(sb, "9223372036854775807"));
+    mmapq_indexed_archiver_close(arch);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -3490,5 +3630,8 @@ int main(void)
     RUN_TEST(test_c60_archivable_checked_transient_retry_same_handle);
     RUN_TEST(test_c60_archivable_checked_short_meta_is_enotready);
     RUN_TEST(test_c60_archivable_checked_sticky_is_stable);
+    RUN_TEST(test_r2_last_index_after_full_archive);
+    RUN_TEST(test_r2_archiver_final_errors_repeat);
+    RUN_TEST(test_r2_print_summary_parses_names_as_listing);
     return UNITY_END();
 }

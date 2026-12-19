@@ -1850,6 +1850,122 @@ void test_c31_batch_listing_scan_stops_at_the_tail(void)
 #endif
 }
 
+/* ── Second release review (RCR-03, RCR-10), batch twins ─────────────────── */
+
+static void r2_one_batch(MmapqIndexedBatchAppender *a, const char *msg)
+{
+    MmapqMutableBatch *b = NULL;
+    TEST_ASSERT_EQUAL_INT(0, mmapq_indexed_batch_appender_start_batch_checked(a, &b));
+    mmapq_mutable_batch_append(b, msg, (int32_t)strlen(msg));
+    mmapq_mutable_batch_complete(b);
+}
+
+/* RCR-03: (0,0); archive(1) → reused reader cached (1,0), fresh (1,-1) with
+ * last_error 0; one more batch → both (1,1). */
+void test_r2_batch_last_index_after_full_archive(void)
+{
+    MmapqIndexedBatchAppender *a = create_archivable_batch_appender();
+    TEST_ASSERT_NOT_NULL(a);
+    r2_one_batch(a, "x");
+
+    MmapqIndexedBatchReader *cached = NULL, *fresh = NULL;
+    TEST_ASSERT_EQUAL_INT(0,
+        mmapq_indexed_batch_reader_create(DIR, QUEUE, RING_SZ, TIMEOUT, rt, &cached));
+    TEST_ASSERT_EQUAL_INT64(0, mmapq_indexed_batch_reader_start_index(cached));
+    TEST_ASSERT_EQUAL_INT64(0, mmapq_indexed_batch_reader_last_index(cached));
+
+    MmapqIndexedBatchArchiver *arch = NULL;
+    TEST_ASSERT_EQUAL_INT(0,
+        mmapq_indexed_batch_archiver_create(DIR, QUEUE, RING_SZ, rt, &arch));
+    TEST_ASSERT_EQUAL_INT(0, mmapq_indexed_batch_archiver_archive_up_to_index(arch, 1));
+
+    TEST_ASSERT_EQUAL_INT(0,
+        mmapq_indexed_batch_reader_create(DIR, QUEUE, RING_SZ, TIMEOUT, rt, &fresh));
+    TEST_ASSERT_EQUAL_INT64(1, mmapq_indexed_batch_reader_start_index(cached));
+    TEST_ASSERT_EQUAL_INT64(0, mmapq_indexed_batch_reader_last_index(cached));
+    TEST_ASSERT_EQUAL_INT64(1, mmapq_indexed_batch_reader_start_index(fresh));
+    TEST_ASSERT_EQUAL_INT64(-1, mmapq_indexed_batch_reader_last_index(fresh));
+    TEST_ASSERT_EQUAL_INT(0, mmapq_indexed_batch_reader_last_error(fresh));
+
+    r2_one_batch(a, "y");
+    TEST_ASSERT_EQUAL_INT64(1, mmapq_indexed_batch_reader_last_index(cached));
+    TEST_ASSERT_EQUAL_INT64(1, mmapq_indexed_batch_reader_last_index(fresh));
+    TEST_ASSERT_EQUAL_INT64(1, mmapq_indexed_batch_reader_start_index(cached));
+    TEST_ASSERT_EQUAL_INT64(1, mmapq_indexed_batch_reader_start_index(fresh));
+
+    mmapq_indexed_batch_reader_close(cached);
+    mmapq_indexed_batch_reader_close(fresh);
+    mmapq_indexed_batch_archiver_close(arch);
+    mmapq_indexed_batch_appender_close(a);
+}
+
+static void r2_pwrite_queue_meta_i32(int32_t off, int32_t v)
+{
+    char path[512];
+    snprintf(path, sizeof(path), "%s/%s/meta", DIR, QUEUE);
+    int fd = open(path, O_WRONLY);
+    TEST_ASSERT_TRUE(fd >= 0);
+    TEST_ASSERT_EQUAL_INT((int)sizeof v, (int)pwrite(fd, &v, sizeof v, off));
+    close(fd);
+}
+
+/* RCR-10: ESCHEMA and ECORRUPT are final on a batch archiver object for
+ * every entry point, even after the meta is repaired. */
+void test_r2_batch_archiver_final_errors_repeat(void)
+{
+    char dir_path[512];
+    snprintf(dir_path, sizeof(dir_path), "%s/%s", DIR, QUEUE);
+    mkdir(dir_path, 0775);
+    QueueMeta *m = NULL;
+    TEST_ASSERT_EQUAL_INT(0, mmapqi_queue_meta_open_rw(DIR, QUEUE, 0,
+        REGION_SZ, MAX_FILE, 1, QUEUE_TYPE_NORMAL, &m));
+    mmapqi_queue_meta_close(m);
+
+    char mark[] = "/tmp/mmap_test_batch_arch/payload_0_0";
+    char *marks[1] = { mark };
+    char *paths[4] = {0};
+    int out = 0;
+    MmapqIndexedBatchArchiver *arch = tiny_batch_archiver();
+    for (int round = 0; round < 2; round++) {
+        TEST_ASSERT_EQUAL_INT(MMAPQ_ESCHEMA,
+            mmapq_indexed_batch_archiver_archivable_files(arch, paths, 4));
+        TEST_ASSERT_EQUAL_INT(MMAPQ_ESCHEMA,
+            mmapq_indexed_batch_archiver_reclaim_files(arch, marks, 1));
+        TEST_ASSERT_EQUAL_INT(MMAPQ_ESCHEMA,
+            mmapq_indexed_batch_archiver_archive_up_to_index(arch, 1));
+        TEST_ASSERT_EQUAL_INT(MMAPQ_ESCHEMA,
+            mmapq_indexed_batch_archiver_archivable_checked(arch, &out));
+    }
+    mmapq_indexed_batch_archiver_close(arch);
+    cleanup();
+
+    MmapqIndexedBatchAppender *a = create_archivable_batch_appender();
+    TEST_ASSERT_NOT_NULL(a);
+    r2_one_batch(a, "x");
+    mmapq_indexed_batch_appender_close(a);
+    r2_pwrite_queue_meta_i32(QUEUE_META_REGION_SIZE_OFFSET, 3);
+    arch = tiny_batch_archiver();
+    TEST_ASSERT_EQUAL_INT(MMAPQ_ECORRUPT,
+        mmapq_indexed_batch_archiver_archivable_files(arch, paths, 4));
+    r2_pwrite_queue_meta_i32(QUEUE_META_REGION_SIZE_OFFSET, REGION_SZ);
+    for (int round = 0; round < 2; round++) {
+        TEST_ASSERT_EQUAL_INT(MMAPQ_ECORRUPT,
+            mmapq_indexed_batch_archiver_archivable_files(arch, paths, 4));
+        TEST_ASSERT_EQUAL_INT(MMAPQ_ECORRUPT,
+            mmapq_indexed_batch_archiver_reclaim_files(arch, marks, 1));
+        TEST_ASSERT_EQUAL_INT(MMAPQ_ECORRUPT,
+            mmapq_indexed_batch_archiver_archive_up_to_index(arch, 1));
+        TEST_ASSERT_EQUAL_INT(MMAPQ_ECORRUPT,
+            mmapq_indexed_batch_archiver_archivable_checked(arch, &out));
+    }
+    mmapq_indexed_batch_archiver_close(arch);
+    arch = tiny_batch_archiver();
+    TEST_ASSERT_EQUAL_INT(0, mmapq_indexed_batch_archiver_archivable_checked(arch, &out));
+    TEST_ASSERT_EQUAL_INT(1, out);
+    TEST_ASSERT_EQUAL_INT(0, mmapq_indexed_batch_archiver_archive_up_to_index(arch, 1));
+    mmapq_indexed_batch_archiver_close(arch);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -1903,5 +2019,7 @@ int main(void)
     RUN_TEST(test_c31_batch_live_pass_stops_at_the_tail);
     RUN_TEST(test_c31_batch_listing_scan_stops_at_the_tail);
     RUN_TEST(test_c29_batch_listing_at_start_index_2_pow_40);
+    RUN_TEST(test_r2_batch_last_index_after_full_archive);
+    RUN_TEST(test_r2_batch_archiver_final_errors_repeat);
     return UNITY_END();
 }

@@ -460,7 +460,24 @@ if [ -n "$IDS_BIN" ]; then
     esac
 fi
 
+# ── Per-suite counts agree across the loops ────────────────────────────────
+# A release build that silently lost some (not all) of a suite's tests would
+# pass both loops above. The only allowed difference is the RUN_TESTs a
+# suite's main() gates on MMAPQ_TEST_HOOKS (read from its source). Hook-only
+# suites run 0 tests without hooks by design and are left out. See
+# scripts/compare_suite_counts.sh.
+COUNT_FAIL=0
+COUNTED=()
+for TEST in "${TESTS[@]}"; do is_hook_only "$TEST" || COUNTED+=("$TEST"); done
+echo ""
+echo "=== per-suite test counts: $MODE vs release ==="
+if bash scripts/compare_suite_counts.sh "$OBJ_ROOT/runs/$MODE" "$OBJ_ROOT/runs/release" test "${COUNTED[@]}"; then
+    echo "PASS: ${#COUNTED[@]} suites: release ran every test the normal loop ran, apart from the hook-gated ones"
+else
+    COUNT_FAIL=1
+fi
+
 echo ""
 echo "=== Results (normal): $PASS passed, $FAIL failed, $SKIP skipped ==="
 echo "=== Results (release): $REL_PASS passed, $REL_FAIL failed, $REL_SKIP skipped ==="
-[ "$FAIL" -eq 0 ] && [ "$REL_FAIL" -eq 0 ]
+[ "$FAIL" -eq 0 ] && [ "$REL_FAIL" -eq 0 ] && [ "$COUNT_FAIL" -eq 0 ]

@@ -36,6 +36,18 @@ static int scan_decimal(const char **cursor, int64_t limit, int64_t *out)
     return 1;
 }
 
+/* Build <directory>/<queue_name>[/<leaf>] into buf. A path that does not
+ * fit is MMAPQ_EIO, the code mmapqi_fs_errno_rc gives the system's own
+ * ENAMETOOLONG: a truncated path names some other entry, and a missing one
+ * would read as an absent (empty) queue. */
+static int queue_path(char *buf, size_t size, const char *directory,
+                      const char *queue_name, const char *leaf)
+{
+    int n = leaf ? snprintf(buf, size, "%s/%s/%s", directory, queue_name, leaf)
+                 : snprintf(buf, size, "%s/%s", directory, queue_name);
+    return n < 0 || (size_t)n >= size ? MMAPQ_EIO : 0;
+}
+
 /* ── Appender ID discovery ───────────────────────────────────────────────── */
 
 int mmapqi_queue_files_get_appender_ids(
@@ -45,7 +57,8 @@ int mmapqi_queue_files_get_appender_ids(
     int         max_ids)
 {
     char dir_path[4096];
-    snprintf(dir_path, sizeof(dir_path), "%s/%s", directory, queue_name);
+    int prc = queue_path(dir_path, sizeof(dir_path), directory, queue_name, NULL);
+    if (prc != 0) return prc;
 
     DIR *d = opendir(dir_path);
     if (!d) return errno == ENOENT ? 0 : MMAPQ_EIO;
@@ -85,24 +98,33 @@ int mmapqi_queue_files_get_payload_file_indices(
     int         max_indices)
 {
     char dir_path[4096];
-    snprintf(dir_path, sizeof(dir_path), "%s/%s", directory, queue_name);
+    int prc = queue_path(dir_path, sizeof(dir_path), directory, queue_name, NULL);
+    if (prc != 0) return prc;
 
     DIR *d = opendir(dir_path);
-    if (!d) return 0;
+    if (!d) return errno == ENOENT ? 0 : MMAPQ_EIO;
 
+    /* The listing's parser (scan_decimal): only the exact names the queue
+     * writes count, so this display path and the listing agree. */
     int count = 0;
-    struct dirent *entry;
-    while ((entry = readdir(d)) != NULL && count < max_indices) {
-        unsigned int id;
-        long n;
-        int len = 0;
-        if (sscanf(entry->d_name, "payload_%u_%ld%n", &id, &n, &len) == 2
-            && len > 0 && entry->d_name[len] == '\0'
-            && id == appender_id)
-            indices[count++] = (int64_t)n;
+    while (count < max_indices) {
+        errno = 0;
+        struct dirent *entry = readdir(d);
+        if (!entry) {
+            if (errno) count = MMAPQ_EIO;
+            break;
+        }
+        const char *p = entry->d_name;
+        int64_t id, n;
+        if (strncmp(p, "payload_", 8) != 0) continue;
+        p += 8;
+        if (!scan_decimal(&p, UINT8_MAX, &id) || *p != '_') continue;
+        ++p;
+        if (!scan_decimal(&p, INT64_MAX, &n) || *p) continue;
+        if (id == appender_id) indices[count++] = n;
     }
-    closedir(d);
-    qsort(indices, (size_t)count, sizeof(int64_t), cmp_i64);
+    if (closedir(d) != 0 && count >= 0) count = MMAPQ_EIO;
+    if (count > 1) qsort(indices, (size_t)count, sizeof(int64_t), cmp_i64);
     return count;
 }
 
@@ -143,7 +165,8 @@ int mmapqi_queue_files_scan(const char *directory, const char *queue_name,
 {
     memset(out, 0, sizeof *out);
     char dir_path[4096];
-    snprintf(dir_path, sizeof(dir_path), "%s/%s", directory, queue_name);
+    int prc = queue_path(dir_path, sizeof(dir_path), directory, queue_name, NULL);
+    if (prc != 0) return prc;
 
     DIR *d = opendir(dir_path);
     if (d == NULL) return errno == ENOENT ? 0 : MMAPQ_EIO;
@@ -196,7 +219,8 @@ int mmapqi_archive_lock_acquire(
     int        *out_fd)
 {
     char path[4096];
-    snprintf(path, sizeof(path), "%s/%s/archive.lock", directory, queue_name);
+    int prc = queue_path(path, sizeof(path), directory, queue_name, "archive.lock");
+    if (prc != 0) return prc;
 
     /* Read-only is enough: the lock is only flock'ed, never written, and
      * flock(2) needs no write access. So every user who can read the file

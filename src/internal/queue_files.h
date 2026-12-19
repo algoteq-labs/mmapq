@@ -28,7 +28,9 @@ int mmapqi_queue_file_exists(const char *path);
  * queue_name: queue name
  * ids:       caller-allocated array to populate (capacity max_ids)
  * max_ids:   capacity of @p ids
- * Returns: number of IDs written, or MMAPQ_EIO on directory failure
+ * Returns: number of IDs written (0 for a missing directory), or MMAPQ_EIO
+ *          if the directory cannot be opened or read, or the path does not
+ *          fit in 4096 bytes (as for the other scans here)
  */
 int mmapqi_queue_files_get_appender_ids(
     const char *directory,
@@ -51,7 +53,13 @@ int mmapqi_queue_files_get_appender_ids(
  * appender_id: the lane to list
  * indices:     caller-allocated array to populate (capacity max_indices)
  * max_indices: capacity of @p indices
- * Returns: number of indices written (capped at max_indices)
+ * Only the canonical spelling counts, parsed exactly as the listing scan
+ * parses it (no leading zeros, bounded decimals), so this display path and
+ * the listing agree on which entries are payload files.
+ *
+ * Returns: number of indices written (capped at max_indices; 0 for a
+ *          missing directory), or MMAPQ_EIO if the directory cannot be
+ *          opened or read, or the path does not fit in 4096 bytes
  */
 int mmapqi_queue_files_get_payload_file_indices(
     const char *directory,
@@ -89,7 +97,9 @@ typedef struct {
  * Scan <directory>/<queue_name> once and fill @p out (free it with
  * mmapqi_queue_files_scan_free, also after a failure).
  * Returns: 0; MMAPQ_ENOMEM; MMAPQ_EIO if the directory cannot be opened or
- * read (a missing directory scans as empty: 0).
+ * read, or <directory>/<queue_name> does not fit in 4096 bytes (a truncated
+ * path could name a missing directory, which would scan as empty); a
+ * missing directory scans as empty: 0.
  */
 int  mmapqi_queue_files_scan(const char *directory, const char *queue_name,
                              QueueFileScan *out);
@@ -114,7 +124,8 @@ void mmapqi_queue_files_scan_free(QueueFileScan *s);
  * out_fd:      receives the lock-holding fd; release with close()
  * Returns: 0 on success; MMAPQ_EINVAL if the queue directory does not exist
  *          (mirrors the missing-queue outcome callers had before the lock);
- *          MMAPQ_EIO on any other failure. Blocking; retries on EINTR.
+ *          MMAPQ_EIO on any other failure, including a lock path that does
+ *          not fit in 4096 bytes. Blocking; retries on EINTR.
  */
 int mmapqi_archive_lock_acquire(
     const char *directory,

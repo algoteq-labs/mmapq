@@ -24,6 +24,11 @@ jobs:
     name: Mirrors (committed gitlinks)
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    # Advisory off tags, blocking on v* tags, by design (owner's gitlink rule,
+    # 2026-12-15): a docs-only change to mmapq may land without moving the
+    # wrappers' gitlinks, which move at the freeze. So drift on main is
+    # expected between batches, and a release tag cannot ship with it. ci.yml's Gates job pins c/ to
+    # the SHA under test and does not check gitlinks.
     continue-on-error: ${{ !startsWith(github.ref, 'refs/tags/v') }}
     steps:
       - name: Checkout mmapq (SHA under test)

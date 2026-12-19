@@ -19,6 +19,21 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # MMAPQ_PUBLIC gates the scheduled soak (it was unset while the repository
+  # was private). A scheduled run that finds it unset fails here, so a
+  # settings change cannot make the nightly soak disappear without a signal.
+  # Manual dispatch runs the soak regardless.
+  soak-enabled:
+    name: Soak enabled (scheduled runs)
+    if: ${{ github.event_name == 'schedule' && vars.MMAPQ_PUBLIC != 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Fail visibly when the scheduled soak is switched off
+        run: |
+          echo "::error title=Scheduled soak skipped::repository variable MMAPQ_PUBLIC is not 'true', so the soak job did not run"
+          exit 1
+
   soak:
     name: Soak (run_soak)${{ inputs.arch == 'aarch64' && ' [arm64]' || '' }}
     runs-on: ${{ inputs.arch == 'aarch64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
