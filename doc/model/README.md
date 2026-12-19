@@ -29,7 +29,9 @@ all) took about 1 h 45 min on an 8-core i7-11800H laptop (2026-12-12, at
 3 minutes) and takes several hours on 2 cores. Tier 2 adds nine longer checks, among them
 `cand31_bounded_late` (1 h 12 min on 2 cores), `cand35_bounded_listing` and
 the `cand54l_intent` family (hundreds of millions of states each); run it
-before a release, not routinely. The state files need disk space: point `out/` at a
+before a release, not routinely. The pre-release `./check.sh --all` (46
+checks then: 37 default-tier, 9 tier 2) took about 10 h 40 min on the same
+8-core laptop (2026-12-16). The state files need disk space: point `out/` at a
 volume with tens of GB free for the long checks.
 
 `EXPECTED_VIOLATIONS` names, one line per expected-FAIL row of
@@ -206,7 +208,7 @@ is inert when its switches are FALSE: `current_no_undo` re-run on
 | `cand31_bounded_late` (the tail read in its own step after the fence, `LateSnap`; tier 2) | PASS | pass | 121,887,993 (1 h 12 min on 2 cores, 2026-12-05) |
 | `cand31_bounded_late_nofence` (its canary: no archiver fence) | FAIL | `I1` | — |
 | `cand35_crash` | FAIL | `I1` | — |
-| `cand35_crash_listing_cap` | PASS | pass | 195,522,487 † |
+| `cand35_crash_listing_cap` | PASS | pass | 567,504,935 (pre-release `--all`, 2026-12-16) † |
 | `cand35_no_wait_listing_cap` | FAIL | `NoLiveLoss` | — |
 | `cand35_narrow_wait` | FAIL | `NoLiveLoss` | — |
 | `hand_delete_undo_rule` | PASS | pass | 179,748,536 |
@@ -225,26 +227,25 @@ is inert when its switches are FALSE: `current_no_undo` re-run on
 | `cand54l_intent_core_refill` (L + uncommitted iteration, `IterateRefill = TRUE`; tier 1; + `ArchiveLineNeverDecreases`) | PASS | pass | 20,934,554 (58,481,899 generated, depth 79; 7 min 00 s on 2 cores, 2026-11-08) |
 | `cand54l_intent_core_bounded_late` (L + CAND-31's bounded live pass with the late tail read, `BoundedPass`/`LateSnap`; tier 1; + `PassWithinSnapshot`; single lane, see "CAND-31 together with CAND-54") | PASS | pass | 12,454,041 (34,819,006 generated; 2 min 48 s / 2 min 33 s on 2 cores, 2026-12-19) |
 | `cand35_bounded_listing_core` / `cand35_bounded_listing_hand_core` (the listing scan stops at the tail read after the intent loads, `ListingTail = "after_intents"`; tier 1) | PASS | pass | 24,483,862 / 26,189,727 (7 min 28 s / 9 min 11 s on 2 cores, 2026-12-04) |
-| `cand35_bounded_listing` (the same at the `cand54l_intent` bounds; tier 2) | PASS | pending | first run at the pre-release `--all` |
+| `cand35_bounded_listing` (the same at the `cand54l_intent` bounds; tier 2) | PASS | pass | 750,152,892 (pre-release `--all`, 2026-12-16) |
 | `cand35_bounded_listing_before_so` (mutant: the tail read before the `start_offset` loads) | FAIL | `NoLiveLoss` | — |
 | `cand54l_intent_na2_core` (L; two lanes, NA=2 NIdx=3 NPos=3) | PASS | **incomplete** | 2,494,110,319 explored without violation at the 2026-10-26 host crash; total state space unknown — **not a passing guard** |
 | `cand54l_intent_na2` (L; two lanes, NA=2 NIdx=4 NPos=4) | PASS | **incomplete** | 582,263,069 explored without violation at the 2026-10-25 disk-full stop (TLC StatePoolWriter ENOSPC after ~1.5 h) |
 | `cand54l_intent_na2_hand` (L; two lanes, NA=2 NIdx=4 NPos=4) | PASS | simulation only | — |
 | `cand54l_intent_na2_core_witness` (bounds witness — reachability, not a safety invariant) | FAIL | `WitnessSlowCommitCrossDelete` violated | 23,707,788 at depth 26 (2026-10-27, 3 min 28 s; 2026-10-25: 23,484,487) |
 | `cand49_iterate_i1` | PASS | pass | 141,812,096 ‡ |
-| `cand49_iterate` | PASS | pass | 878,242,588 †† |
+| `cand49_iterate` | PASS | pass | 878,475,615 (pre-release `--all`, 2026-12-16) †† |
 
-† Not re-run at the CAND-49 encoding (speed 2, outside the default tier);
-the count is the pre-encoding run. The pre-release `--all` re-run re-records
-it.
+† Re-recorded at the CAND-49 encoding by the pre-release `--all`. The
+earlier 195,522,487 was the pre-encoding run; the encoding change
+(`944645b`) grew the state space.
 
 ‡ Equals the control's count exactly: refill is inert without crashes
 (nothing clears the pending set/flag), so this check's value is I1 over
 the CAND-49 encoding; refill is exercised by the crash checks.
 
-†† `cand49_iterate` passed on the v2.2-draft (deterministic-read) encoding;
-its re-run on the final encoding (the nondeterministic early-line read) is
-deferred to the pre-release `--all` run (owner, 2026-10-19) —
+†† On the final encoding (the nondeterministic early-line read). The
+earlier 878,242,588 was the v2.2-draft (deterministic-read) encoding;
 `cand49_iterate_regression` covers crash + the branch in the default tier.
 
 **Coverage statement (2026-10-27).** Every completed exhaustive check of
@@ -311,10 +312,12 @@ timeout 3600 java -XX:+UseParallelGC -cp tla2tools.jar tlc2.TLC \
 Future simulations end with TLC's own limit (`-simulate num=N`), not
 `timeout`, so the final statistics print (owner, 2026-10-27).
 
-All results are verified with the pinned 1.7.4 via `check.sh`, including
-`cand35_crash_listing_cap` (the ~1 h run): PASS, 195,522,487 distinct
-states, 1 h 05 min wall — reproducing the original 2026.10.13-nightly
-proof's count exactly.
+All results are verified with the pinned 1.7.4 via `check.sh`: the
+pre-release `./check.sh --all` at `3226db5` (owner, 2026-12-16 22:07 to
+12-17 08:44) graded all 46 rows `ok`, every PASS row at the state count in
+the table above. `cand54l_intent_core_bounded_late`, added after it
+(2026-12-19), passed when run by name: 12,454,041 distinct states. No TLA+
+action changed between that run and the 0.2.2 release.
 
 ## Counterexamples, in plain steps
 
@@ -416,8 +419,8 @@ now stops at the tail read after the intent loads.
 `cand35_bounded_listing_core` and `cand35_bounded_listing_hand_core` (the
 landed protocol's tier-1 guards, `cand54l_intent*_core`, with
 `ListingTail = "after_intents"`) keep every property;
-`cand35_bounded_listing`, at the larger `cand54l_intent` bounds, first
-runs at the pre-release `--all`. Reading the
+`cand35_bounded_listing`, at the larger `cand54l_intent` bounds, passes
+too (750,152,892 distinct states, pre-release `--all`). Reading the
 tail before the `start_offset` loads instead
 (`cand35_bounded_listing_before_so`) loses live data (`NoLiveLoss`): after
 the listing reads the tail, a slow-path commit CASes its header just past
