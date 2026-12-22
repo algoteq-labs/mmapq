@@ -456,8 +456,8 @@ int mmapqi_region_async_process_request(Region *r)
  *
  * The first CAS fails on a page that holds data. On x86-64 a failed CAS still
  * takes the write fault. Elsewhere it may not store at all (ARM64), so a second
- * one writes back the value just read; if that fails too, the producer has
- * stored there meanwhile and the page is writable.
+ * one writes back the value just read. That fails only after another store; if
+ * from another process, the page may stay read-only here, for one more fault.
  *
  * In C11 terms this races with the producer's memcpy, which is not atomic, and
  * ThreadSanitizer would say so. In the hardware the CAS is ordered against

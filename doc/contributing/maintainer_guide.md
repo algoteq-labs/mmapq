@@ -97,6 +97,8 @@ Measured (2026-12-22, ext4, 100,000 messages/s, writeback of the queue files for
 
 Those runs used `MADV_POPULATE_WRITE`. The CAS replaced it after a second comparison the same day (Linux 6.8, six rounds each): appends within 1.2 % of it, round-trip P50 and P99 within 2 %, and as many runs with a stall over 1 ms (single-message 1 of 6 each, batches 0 of 6 each).
 
+**Known cost, cause open**: in that run the async round trip against a server in another process had a slower P99.99: median 6.7 µs before this work (6.4 to 8.2), 8.7 µs with the map-time pass alone (6.5 to 9.6), 8.5 µs with the CAS as well (8.3 to 8.9). P50 and P99 did not move, nor did P99.99 with the server in the same process or with sync mapping. The map-time pass is the main suspect, not proven.
+
 ### Hardware Prefetch Stride
 The `MmapqIndexedPoller` uses `__builtin_prefetch` to warm the next logical header. Because of the Vertical Walk, the stride must be **512 bytes**, not 64. Prefetching 512 bytes ahead ensures the L1/L2 cache is ready before the index increments.
 

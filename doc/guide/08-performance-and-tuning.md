@@ -19,18 +19,21 @@ normally; it is not a guarantee of zero stalls.
   Simplest, and the right choice for the read side when latency matters
   more than throughput.
 - **Mixed**: separate runtimes per direction — async for the writer, sync
-  for the reader — so the reader runs without background interference.
+  for the reader — so the reader never waits for a mapping thread. It still
+  maps on its own thread, and that can wait (see below).
 
 Queues can share a runtime, but then they also share its waits: while the
 mapper waits for a slow disk, usually milliseconds, it maps nothing for the
 others. Mapping ahead absorbs that at ordinary rates. Give a queue its own
 runtime when its tail must not depend on another queue's.
 
-A separate runtime does not isolate everything. While one queue maps a newly
-extended region and waits for the disk, other threads of the process that map
-or unmap memory can wait with it. Synchronous queues feel that most, because
-they map on the calling thread. It did not show in our runs with a busy disk,
-but only a separate process rules it out.
+A separate runtime does not isolate everything. While one queue prepares a
+newly extended region, other threads of the process that map or unmap memory
+can wait with it: for as long as the disk makes it wait, and with very large
+regions (64 MB, say) for tens of milliseconds even on tmpfs. Synchronous
+queues feel that most, because they map on the calling thread. It did not show
+in our runs with 4 MB regions and a busy disk, but only a separate process
+rules it out.
 
 The async mapper needs a core it can occupy: on a 1-vCPU or oversubscribed
 host, wait-for-mapper loops must `sched_yield()` or the waiter starves the
