@@ -48,7 +48,13 @@
  * execute():
  *   Called once per MmapqRuntime iteration.
  *   Returns work done (0 = idle, >0 = useful work performed).
- *   Must not block. Must not call unregister() on a different MmapqExecutable.
+ *   Must not block: every other executable on the runtime waits with it.
+ *   The queue's own region mapper is the one exception. It does file I/O
+ *   while mapping, and on a disk filesystem it can wait several
+ *   milliseconds for a journal commit, so queues that share a runtime can
+ *   delay each other's mapping by that long. Give a queue its own runtime
+ *   if that matters.
+ *   Must not call unregister() on a different MmapqExecutable.
  *   May call unregister(self) to deregister itself from within execute().
  *
  * close():

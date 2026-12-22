@@ -98,13 +98,12 @@ synchronous mode it also makes the rare region-change stalls longer
 describes the modes. The tuning-relevant difference is where a region change
 is paid:
 
-- **Async:** the mapper thread extends the file, maps the next region with
-  `MAP_POPULATE` and pre-touches its pages ahead of time. The hot thread only
-  switches pointers.
+- **Async:** the mapper thread extends the file, maps the next region and
+  prepares its pages ahead of time. The hot thread only switches pointers.
 - **Sync:** the calling thread does that work itself when it crosses into a
   new region (4 MB by default): it unmaps the old region and maps and
-  populates the new one; a writer also extends the file and pre-touches every
-  page. In the bundled
+  populates the new one; a writer also extends the file and prepares every
+  new page. In the bundled
   benchmark's synchronous mode (both sides synchronous) this shows as
   P99.999 of about 4.4 ms (7.4 ms with turbo off), while P99 and below stay
   close to async.

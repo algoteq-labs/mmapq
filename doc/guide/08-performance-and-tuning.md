@@ -10,12 +10,21 @@ normally; it is not a guarantee of zero stalls.
 
 - **Async** (write side): the writer offloads file extension and pre-touch
   to the mapper. Writers trigger premap at the start of each region;
-  readers at the halfway point.
+  readers at the halfway point. The mapper also keeps the pages just ahead
+  of a steady writer writable, so that the kernel writing the queue files to
+  disk does not stall the writer (on ext4 such a stall was 8–9 ms). This
+  needs Linux 5.14. It does not cover the first messages after a pause,
+  or a batch held open for more than a few milliseconds.
 - **Sync**: no background thread; mapping happens on the calling thread.
   Simplest, and the right choice for the read side when latency matters
   more than throughput.
 - **Mixed**: separate runtimes per direction — async for the writer, sync
   for the reader — so the reader runs without background interference.
+
+Queues can share a runtime, but then they also share its waits: while the
+mapper waits for a slow disk, usually milliseconds, it maps nothing for the
+others. Mapping ahead absorbs that at ordinary rates. Give a queue its own
+runtime when its tail must not depend on another queue's.
 
 The async mapper needs a core it can occupy: on a 1-vCPU or oversubscribed
 host, wait-for-mapper loops must `sched_yield()` or the waiter starves the
