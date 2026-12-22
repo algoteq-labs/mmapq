@@ -11,7 +11,9 @@ committed_ranges.c with the extracted helpers.)
 internal/header_reader.h so the call disappears into both pollers; its
 WRAP_UNWRAPPED fatal assert moved with it — header_reader.c 2→1,
 header_reader.h 0→1, total unchanged.)
-Last verified: 2026-11-07 (APPEND-HOTPATH-01 — the corrupt-flag fold and
+Last verified: 2026-12-22 (0.3.0 mapper re-touch — the map-time populate
+and re-touch code shifted sites in five files; re-pinned, count and
+dispositions unchanged. Previously: 2026-11-07 (APPEND-HOTPATH-01 — the corrupt-flag fold and
 cold-frontier-loop split in indexed_appender.c shifted the one site below
 them; re-pinned, dispositions unchanged. Previously: 2026-10-30 (CAND-59 —
 the existing-only header mapper and
@@ -98,13 +100,14 @@ unchanged.)
 
 ### file_mapper_single_rw.c — 7 (all I)
 
-Lines 86, 268-269, 323-325, 337. Internal dispatch null checks. (CAND-59:
+Lines 86, 288-289, 366-368, 380. Internal dispatch null checks. (CAND-59:
 shifted by the no_create field and the rw_init/rw_map rework; CAND-41:
 shifted by the errno-classifying rw_fail, the block reservation
 rw_reserve and its test hook, sites unchanged; WPE-ASYNC-ARM-RACE-01:
 shifted by that hook's kind-and-position form, sites unchanged; 0.2.2
 grow-only extension: shifted by the extension's test hook and its lock,
-sites unchanged.)
+sites unchanged; 0.3.0 map-time populate: shifted by the populate helper
+and the one-pass branch in rw_map, sites unchanged.)
 
 ### fixed_size_region.c — 3 (all I)
 
@@ -135,7 +138,7 @@ Lines 83. Internal dispatch fatal check (WRAP_UNWRAPPED in mmapqi_header_read). 
 
 | Line | Disposition | Verified |
 |---|---|---|
-| 213 length + 4 > region_size | I | Phase 6a converted. Guarded by EINVAL checks at public entry points. (CAND-49: line moved, site unchanged; CAND-54: moved again by the archivable-field struct addition, site unchanged; CAND-50: moved by the torn-tail leading fence, then back by the item-5 payload_iter field removal, site unchanged; CAND-58: moved by the walk-accessor struct fields, site unchanged; APPEND-HOTPATH-01: moved by the cold-frontier-loop split, site unchanged; moved again by the framing-only crash-contract comment on the leading fence, site unchanged.) |
+| 217 length + 4 > region_size | I | Phase 6a converted. Guarded by EINVAL checks at public entry points. (CAND-49: line moved, site unchanged; CAND-54: moved again by the archivable-field struct addition, site unchanged; CAND-50: moved by the torn-tail leading fence, then back by the item-5 payload_iter field removal, site unchanged; CAND-58: moved by the walk-accessor struct fields, site unchanged; APPEND-HOTPATH-01: moved by the cold-frontier-loop split, site unchanged; moved again by the framing-only crash-contract comment on the leading fence, site unchanged; 0.3.0 re-touch: moved by the two includes and the atomic positions, site unchanged.) |
 
 ### indexed_poller.c — 1 (1 I)
 
@@ -174,20 +177,22 @@ Internal dispatch NULL checks.
 
 ### region_async.c — 8 (all I)
 
-Lines 236, 332-333, 363, 408, 421, 436, 446. Internal dispatch null checks. (CAND-59: shifted by the map-process test hook; CAND-41: shifted by the error_position field and the IO-error branch, sites unchanged.)
+Lines 239, 335-336, 366, 411, 424, 439, 502. Internal dispatch null checks. (CAND-59: shifted by the map-process test hook; CAND-41: shifted by the error_position field and the IO-error branch, sites unchanged; 0.3.0 re-touch: shifted by the include, the mapped_ns field, retouch_pages and mmapqi_region_async_retouch, sites unchanged.)
 
 ### region_ring.c — 2 (all I)
 
-Lines 21, 197. Internal dispatch null checks. (CAND-24: shifted — the
+Lines 21, 269. Internal dispatch null checks. (CAND-24: shifted — the
 stdio include and AsyncRingImpl's timeout_ns field. ASAN-01: shifted —
-the close-wait floor constant above async_ring_close.)
+the close-wait floor constant above async_ring_close. 0.3.0 re-touch:
+shifted by the re-touch state and async_retouch, sites unchanged.)
 
 ### region_ring_accessor.c — 6 (all I)
 
-Lines 85-86, 158, 168-169, 194. Internal dispatch null checks. (CAND-59:
+Lines 85-86, 158, 181-182, 207. Internal dispatch null checks. (CAND-59:
 the floor-check setter's `acc` NULL check is new at :158 — `acc` is the
 accessor passed by the appender at create, not caller input; the wrap and
-close sites shifted below it.)
+close sites shifted below it. 0.3.0 re-touch: shifted by the two
+forwarding functions, sites unchanged.)
 
 ### region_sync.c — 7 (all I)
 
