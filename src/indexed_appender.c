@@ -100,23 +100,6 @@ struct MmapqIndexedAppender {
     int32_t              max_message_length;
 };
 
-/* ── Append position ─────────────────────────────────────────────────────────
- * relaxed: the appending thread reads its own stores, and for the runtime
- * thread the value is a hint that orders nothing (async_retouch). */
-static inline int64_t get_position(const _Atomic int64_t *position)
-{
-    return atomic_load_explicit(position, memory_order_relaxed);
-}
-static inline void set_position(_Atomic int64_t *position, int64_t value)
-{
-    atomic_store_explicit(position, value, memory_order_relaxed);
-}
-
-/* The least the runtime thread re-touches ahead of the append position: two
- * header blocks (8,192 messages) and 16 payload pages of 4 KB. */
-#define RETOUCH_HEADER_MIN_WINDOW   (2 * MMAPQI_HEADER_BLOCK_BYTES)
-#define RETOUCH_PAYLOAD_MIN_WINDOW  65536
-
 /* ── Stream offset callbacks ─────────────────────────────────────────────── */
 
 static int64_t appender_start_of_stream(void *ctx)

@@ -1,5 +1,7 @@
 #include "indexed_batch_appender.h"
 #include "internal/queue_meta.h"
+#include "internal/region_ring_accessor.h"
+#include "internal/platform_internal.h"
 #include "internal/queue_region_accessor.h"
 #include "internal/appender_meta.h"
 #include "internal/appender_id_pool.h"
@@ -94,6 +96,14 @@ struct MmapqIndexedBatchAppender {
      * indexed_appender.c (region_size is immutable after creation; the
      * struct-end placement follows the CAND-49 offset discipline). */
     int32_t              max_message_length;
+
+    /* Where the runtime thread's re-touch starts (region_ring.c): copies, one
+     * store each per batch, so the positions above stay plain and the append
+     * path is unchanged. Header: the next slot, stored after each publish.
+     * Payload: the start of the latest batch, not the append position,
+     * because completing a batch writes its count back there. */
+    _Atomic int64_t      retouch_header_position;
+    _Atomic int64_t      retouch_payload_position;
 };
 
 /* §3.7 batch state machine values (batch_state). */
@@ -667,6 +677,13 @@ static int batch_appender_create_internal(
         return init_rc;
     }
 
+    set_position(&a->retouch_header_position, a->current_header_position);
+    set_position(&a->retouch_payload_position, a->current_payload_position);
+    mmapqi_region_ring_accessor_set_retouch(a->header_acc, &a->retouch_header_position,
+                                            MMAPQI_HEADER_BLOCK_BYTES, RETOUCH_HEADER_MIN_WINDOW);
+    mmapqi_region_ring_accessor_set_retouch(a->payload_acc, &a->retouch_payload_position,
+                                            page_size(), RETOUCH_PAYLOAD_MIN_WINDOW);
+
     *out = a;
     return 0;
 }
@@ -782,6 +799,7 @@ int mmapq_indexed_batch_appender_start_batch_checked(
     if (result != 0) return result;
     appender->current_batch.appender = appender;
     appender->current_batch.batch_offset = appender->current_payload_position;
+    set_position(&appender->retouch_payload_position, appender->current_payload_position);
     appender->current_batch.message_count = 0;
     appender->current_batch.consumed = 0;
     appender->current_payload_position += MMAPQ_BATCH_MSG_COUNT_SIZE;
@@ -975,6 +993,7 @@ static int64_t batch_publish(MmapqIndexedBatchAppender *a, int64_t batch_offset)
     int64_t idx = a->current_index;
     a->current_index++;
     a->current_header_position = header_position(a->current_index);
+    set_position(&a->retouch_header_position, a->current_header_position);
     return idx;
 }
 
@@ -1383,7 +1402,11 @@ void mmapq_indexed_batch_appender_close(MmapqIndexedBatchAppender *a)
         a->walk_header  = NULL;
         a->walk_payload = NULL;
     }
+    int detached = 0;
     if (a->rw_acc) {
+        /* Both rings, whatever the first returns: each has its own state. */
+        detached |= mmapqi_region_ring_accessor_close_detached(a->header_acc);
+        detached |= mmapqi_region_ring_accessor_close_detached(a->payload_acc);
         mmapqi_queue_region_accessor_close(a->rw_acc);
         a->rw_acc = NULL;
     }
@@ -1397,7 +1420,8 @@ void mmapq_indexed_batch_appender_close(MmapqIndexedBatchAppender *a)
     mmapqi_appender_id_pool_close(a->id_pool);
     free(a->directory);
     free(a->queue_name);
-    free(a);
+    /* As in indexed_appender.c: leaked mapping state points into this struct. */
+    if (!detached) free(a);
 }
 
 /* Test-only reach (see internal/test_reach.h). */

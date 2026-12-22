@@ -1,6 +1,8 @@
 #ifndef REGION_RING_ACCESSOR_H
 #define REGION_RING_ACCESSOR_H
 
+#include "internal/header_codec.h"
+#include <stdatomic.h>
 #include <stdint.h>
 #include "internal/region_accessor.h"
 #include "region_ring.h"
@@ -87,6 +89,23 @@ void mmapqi_region_ring_accessor_set_floor_check(
 /* ── Default configuration ───────────────────────────────────────────────── */
 #define REGION_RING_ACCESSOR_DEFAULT_PREMAP_RATIO   0.5
 #define REGION_RING_ACCESSOR_DEFAULT_REGIONS_AHEAD  1
+
+/* ── Append positions the runtime thread reads ───────────────────────────────
+ * relaxed: the appending thread reads its own stores, and for the runtime
+ * thread the value is a hint that orders nothing (async_retouch). */
+static inline int64_t get_position(const _Atomic int64_t *position)
+{
+    return atomic_load_explicit(position, memory_order_relaxed);
+}
+static inline void set_position(_Atomic int64_t *position, int64_t value)
+{
+    atomic_store_explicit(position, value, memory_order_relaxed);
+}
+
+/* The least the runtime thread re-touches ahead of an append position: two
+ * header blocks (8,192 entries) and 16 payload pages of 4 KB. */
+#define RETOUCH_HEADER_MIN_WINDOW   (2 * MMAPQI_HEADER_BLOCK_BYTES)
+#define RETOUCH_PAYLOAD_MIN_WINDOW  65536
 
 /* The accessor's ring: see the same names in region_ring.h. */
 void mmapqi_region_ring_accessor_set_retouch(RegionAccessor *acc, const _Atomic int64_t *frontier,
