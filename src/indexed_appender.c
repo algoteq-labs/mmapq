@@ -946,9 +946,9 @@ static int appender_create_internal(
     }
 
     mmapqi_region_ring_accessor_set_retouch(a->header_acc, &a->current_header_position,
-                                            MMAPQI_HEADER_BLOCK_BYTES, RETOUCH_HEADER_MIN_WINDOW);
+                                            MMAPQI_HEADER_BLOCK_BYTES, mmapqi_retouch_min_window(page_size()));
     mmapqi_region_ring_accessor_set_retouch(a->payload_acc, &a->current_payload_position,
-                                            page_size(), RETOUCH_PAYLOAD_MIN_WINDOW);
+                                            page_size(), mmapqi_retouch_min_window(page_size()));
 
     *out = a;
     return 0;

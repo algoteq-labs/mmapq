@@ -102,10 +102,16 @@ static inline void set_position(_Atomic int64_t *position, int64_t value)
     atomic_store_explicit(position, value, memory_order_relaxed);
 }
 
-/* The least the runtime thread re-touches ahead of an append position: two
- * header blocks (8,192 entries) and 16 payload pages of 4 KB. */
-#define RETOUCH_HEADER_MIN_WINDOW   (2 * MMAPQI_HEADER_BLOCK_BYTES)
-#define RETOUCH_PAYLOAD_MIN_WINDOW  65536
+/* The least one sweep of the runtime thread covers, from the start of the
+ * header block or payload page the append position is in: 64 KB, which is two
+ * header blocks (8,192 entries) or 16 payload pages of 4 KB. Two pages where
+ * that is more: with 64 KB pages, one page would be the one the producer is
+ * already on, and it would fault on entering the next. */
+static inline int64_t mmapqi_retouch_min_window(int64_t page)
+{
+    return 2 * page > 65536 ? 2 * page : 65536;
+}
+_Static_assert(2 * MMAPQI_HEADER_BLOCK_BYTES <= 65536, "a sweep must cover two header blocks");
 
 /* The accessor's ring: see the same names in region_ring.h. */
 void mmapqi_region_ring_accessor_set_retouch(RegionAccessor *acc, const _Atomic int64_t *frontier,

@@ -1,6 +1,7 @@
 #include "unity.h"
 #include "internal/header_codec.h"
 #include "internal/header_reader.h"
+#include "internal/region_ring_accessor.h"
 #include "mmap_platform.h"
 
 void setUp(void)    {}
@@ -185,6 +186,25 @@ static void test_checked_header_search_preserves_mapping_failure(void)
     TEST_ASSERT_EQUAL_UINT64(HEADER_NULL, header);
 }
 
+/* The least a re-touch sweep covers. It starts at a header block or a payload
+ * page; wherever in a page that is, the sweep must reach the next page. 64 KB
+ * pages are tested by calculation; no 64 KB kernel needed. */
+void test_retouch_window_4_16_64_kb_pages(void)
+{
+    TEST_ASSERT_EQUAL_INT64(65536,  mmapqi_retouch_min_window(4096));
+    TEST_ASSERT_EQUAL_INT64(65536,  mmapqi_retouch_min_window(16384));
+    TEST_ASSERT_EQUAL_INT64(131072, mmapqi_retouch_min_window(65536));
+    const int64_t pages[] = {4096, 16384, 65536};
+    for (int i = 0; i < 3; i++) {
+        int64_t page = pages[i], window = mmapqi_retouch_min_window(page);
+        for (int64_t start = 0; start < 4 * 65536; start += MMAPQI_HEADER_BLOCK_BYTES) {
+            /* retouch_pages touches start, start + page, ... below start + window */
+            int64_t last = start + (window - 1) / page * page;
+            TEST_ASSERT_TRUE_MESSAGE(last / page > start / page, "the sweep stops on the producer's own page");
+        }
+    }
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -212,6 +232,8 @@ int main(void)
     RUN_TEST(test_long_padding_negative_length);
     RUN_TEST(test_long_padding_zero_not_long);
     RUN_TEST(test_long_padding_positive_not_long);
+
+    RUN_TEST(test_retouch_window_4_16_64_kb_pages);
 
     RUN_TEST(test_initial_payload_position);
 
