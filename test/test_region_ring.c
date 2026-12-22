@@ -18,10 +18,15 @@
 #include <pthread.h>
 #include <string.h>
 #include <time.h>
+#include <fcntl.h>
 #include <sys/mman.h>
+#include <sys/resource.h>
+#include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <sys/vfs.h>
+#include <linux/magic.h>
 
 static const char    *DIR       = "/tmp";
 static const char    *QUEUE     = "mmap_test_rring";
@@ -563,6 +568,188 @@ void test_retouch_of_the_word_being_written_keeps_every_byte(void)
 }
 #endif
 
+/* The re-touch exists to keep the producer from taking page faults after the
+ * kernel writes pages back and write-protects them. The tests above prove it
+ * is safe; this one proves it works. A flusher thread calls syncfs() once a
+ * second while the producer appends 100,000 messages a second for 3 s, and the
+ * producer thread's own minor faults are counted. A plain shared mapping
+ * written the same way is the control: it must fault on most pages, or this
+ * filesystem cannot show the re-touch working and the test fails. tmpfs has no
+ * writeback and is skipped, as are sanitizer builds, which fault on their own
+ * shadow memory (the release run of the same suite still measures). test.sh
+ * prints the NOTE lines, so a log shows the counts, or that nothing was
+ * measured, and runs this suite with no other beside it: a busy disk or
+ * processor can triple the queue's count. Measured on ext4: control and the
+ * unpatched queue about one fault per page written, the queue with the
+ * re-touch under 3%. The mutants this catches: no re-touch, a re-touch at the
+ * wrong place or that only reads, an age limit too long, and a batch position
+ * never published. */
+#define FAULT_DIR      "/tmp/mmap_test_rring_faults"
+#define FAULT_RATE     100000
+#ifndef FAULT_RUN_NS
+#define FAULT_RUN_NS   3000000000LL
+#endif
+#ifndef FAULT_FLUSH_MS
+#define FAULT_FLUSH_MS 1000
+#endif
+#define FAULT_PAYLOAD  64
+#define FAULT_RECORD   80            /* control stride: payload plus a header */
+
+static const int32_t FAULT_REGION = 4096 * 2048;            /* 8 MB */
+static const int64_t FAULT_MAX    = (int64_t)4096 * 2048 * 32;
+
+static _Atomic int flusher_stop;
+static void *flusher(void *arg)
+{
+    int fd = *(int *)arg;
+    while (!atomic_load_explicit(&flusher_stop, memory_order_acquire)) {
+        syncfs(fd);
+        for (int k = 0; k < FAULT_FLUSH_MS && !atomic_load_explicit(&flusher_stop, memory_order_acquire); k++)
+            usleep(1000);
+    }
+    return NULL;
+}
+
+static long thread_minflt(void)
+{
+    struct rusage ru;
+    getrusage(RUSAGE_THREAD, &ru);
+    return ru.ru_minflt;
+}
+
+static int64_t now_ns(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000000000LL + ts.tv_nsec;
+}
+
+typedef int (*FaultWrite)(void *ctx, int64_t i);
+
+/* Paced writes under the flusher. Returns the producer's minor faults; *count
+ * gets the number of messages written. */
+static long paced_faults(FaultWrite write_one, void *ctx, int64_t *count)
+{
+    int dfd = open(FAULT_DIR, O_RDONLY | O_DIRECTORY);
+    TEST_ASSERT(dfd >= 0);
+    atomic_store(&flusher_stop, 0);
+    pthread_t th;
+    TEST_ASSERT_EQUAL_INT(0, pthread_create(&th, NULL, flusher, &dfd));
+    long before = thread_minflt();
+    int64_t start = now_ns(), i = 0, t;
+    while ((t = now_ns() - start) < FAULT_RUN_NS) {
+        int64_t due = t * FAULT_RATE / 1000000000LL;
+        if (i >= due) { usleep(100); continue; }
+        while (i < due) { if (write_one(ctx, i) != 0) break; i++; }
+    }
+    long faults = thread_minflt() - before;
+    atomic_store_explicit(&flusher_stop, 1, memory_order_release);
+    pthread_join(th, NULL);
+    close(dfd);
+    *count = i;
+    return faults;
+}
+
+static int control_write(void *ctx, int64_t i)
+{
+    unsigned char *base = ctx;
+    memset(base + i * FAULT_RECORD, (int)(i & 0xff), FAULT_PAYLOAD);
+    return 0;
+}
+
+static int single_write(void *ctx, int64_t i)
+{
+    unsigned char m[FAULT_PAYLOAD];
+    memset(m, (int)(i & 0xff), sizeof(m));
+    return mmapq_indexed_appender_append(ctx, m, FAULT_PAYLOAD) == i ? 0 : -1;
+}
+
+static int batch_write(void *ctx, int64_t i)
+{
+    unsigned char m[FAULT_PAYLOAD];
+    memset(m, (int)(i & 0xff), sizeof(m));
+    return mmapq_indexed_batch_appender_append_and_commit(ctx, m, FAULT_PAYLOAD) >= 0 ? 0 : -1;
+}
+
+static void fault_cleanup(void)
+{
+    int rc = system("rm -rf " FAULT_DIR); (void)rc;
+}
+
+/* 1 if the filesystem write-protects pages on writeback: the control faults on
+ * at least half the pages it writes. */
+static int control_faults_on_writeback(void)
+{
+    size_t len = (size_t)FAULT_RATE * (FAULT_RUN_NS / 1000000000LL + 1) * FAULT_RECORD;
+    int fd = open(FAULT_DIR "/control", O_RDWR | O_CREAT | O_TRUNC, 0600);
+    TEST_ASSERT(fd >= 0);
+    TEST_ASSERT_EQUAL_INT(0, posix_fallocate(fd, 0, (off_t)len));
+    unsigned char *base = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_POPULATE, fd, 0);
+    TEST_ASSERT(base != MAP_FAILED);
+    for (size_t off = 0; off < len; off += 4096) base[off] = 1;   /* present, writable, dirty */
+    int64_t n = 0;
+    long faults = paced_faults(control_write, base, &n);
+    munmap(base, len);
+    close(fd);
+    long pages = (long)(n * FAULT_RECORD / sysconf(_SC_PAGESIZE));
+    printf("NOTE: re-touch faults: control %ld faults over %ld pages\n", faults, pages);
+    return pages > 0 && faults * 2 >= pages;
+}
+
+static void check_retouch_prevents_faults(int batch)
+{
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+    /* A sanitizer faults on its own shadow memory; the release run measures. */
+    printf("NOTE: re-touch faults (%s): SKIPPED, sanitizer build\n", batch ? "batch" : "single");
+    return;
+#endif
+    fault_cleanup();
+    TEST_ASSERT_EQUAL_INT(0, mkdir(FAULT_DIR, 0700));
+    struct statfs sf;
+    TEST_ASSERT_EQUAL_INT(0, statfs(FAULT_DIR, &sf));
+    if (sf.f_type == TMPFS_MAGIC || sf.f_type == RAMFS_MAGIC) {
+        printf("NOTE: re-touch faults (%s): SKIPPED, /tmp is in memory, nothing is written back\n", batch ? "batch" : "single");
+        fault_cleanup();
+        return;
+    }
+    TEST_ASSERT_TRUE_MESSAGE(control_faults_on_writeback(),
+                             "a plain mapping did not fault after writeback: this filesystem cannot show the re-touch working");
+    MmapqIdleStrategy *idle = NULL;
+    TEST_ASSERT_EQUAL_INT(0, mmapq_idle_strategy_backoff_create(100, 10, 1000000ULL, &idle));
+    MmapqRuntime *rt = NULL;
+    TEST_ASSERT_EQUAL_INT(0, mmapq_runtime_create("faults-rt", idle, TIMEOUT, NULL, NULL, &rt));
+    MmapqIndexedQueue *q = NULL;
+    MmapqIndexedAppender *a = NULL;
+    MmapqIndexedBatchQueue *bq = NULL;
+    MmapqIndexedBatchAppender *ba = NULL;
+    void *ctx;
+    if (batch) {
+        TEST_ASSERT_EQUAL_INT(0, mmapq_indexed_batch_queue_create(FAULT_DIR, "q", FAULT_REGION, RING_SZ, 1,
+                                                                  FAULT_MAX, 0, TIMEOUT, 0, rt, rt, &bq));
+        TEST_ASSERT_EQUAL_INT(0, mmapq_indexed_batch_queue_create_appender(bq, &ba));
+        ctx = ba;
+    } else {
+        TEST_ASSERT_EQUAL_INT(0, mmapq_indexed_queue_create(FAULT_DIR, "q", FAULT_REGION, RING_SZ, 1,
+                                                            FAULT_MAX, 0, TIMEOUT, 0, rt, rt, &q));
+        TEST_ASSERT_EQUAL_INT(0, mmapq_indexed_queue_create_appender(q, &a));
+        ctx = a;
+    }
+    int64_t n = 0;
+    long faults = paced_faults(batch ? batch_write : single_write, ctx, &n);
+    if (batch) { mmapq_indexed_batch_appender_close(ba); mmapq_indexed_batch_queue_close(bq); }
+    else       { mmapq_indexed_appender_close(a);        mmapq_indexed_queue_close(q); }
+    mmapq_runtime_close(rt);
+    mmapq_runtime_destroy(rt);
+    fault_cleanup();
+    long pages = (long)(n * FAULT_RECORD / sysconf(_SC_PAGESIZE));
+    printf("NOTE: re-touch faults (%s): queue %ld faults over %ld pages, limit under %ld\n", batch ? "batch" : "single", faults, pages, (pages + 9) / 10);
+    TEST_ASSERT_GREATER_THAN_INT64_MESSAGE(FAULT_RATE, n, "the producer fell far behind: the test proves nothing");
+    TEST_ASSERT_TRUE_MESSAGE(faults * 10 < pages, "the producer faulted on a tenth or more of its pages: the re-touch is not keeping them writable");
+}
+
+void test_retouch_keeps_producer_pages_writable(void)       { check_retouch_prevents_faults(0); }
+void test_batch_retouch_keeps_producer_pages_writable(void) { check_retouch_prevents_faults(1); }
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -572,6 +759,9 @@ int main(void)
     RUN_TEST(test_async_ring_close_slow_runtime_completes_without_deadline);
     RUN_TEST(test_retouch_after_timed_out_close_no_uaf);
     RUN_TEST(test_batch_retouch_after_timed_out_close_no_uaf);
+    /* Before the hooked tests: they leave the age limit set by hand. */
+    RUN_TEST(test_retouch_keeps_producer_pages_writable);
+    RUN_TEST(test_batch_retouch_keeps_producer_pages_writable);
 #ifdef MMAPQ_TEST_HOOKS
     RUN_TEST(test_retouch_of_regions_in_use_keeps_every_byte);
     RUN_TEST(test_batch_retouch_of_regions_in_use_keeps_every_byte);

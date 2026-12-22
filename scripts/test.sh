@@ -299,6 +299,8 @@ run_test() {
     fi
 
     rm -f "$bin"
+    # What a passing suite measured or skipped: its lines starting "NOTE: ".
+    echo "$OUT" | sed -n "s/^NOTE: /NOTE ($label): /p"
     classify_tests "$test" "$label" "$cflags" "$OUT"
 }
 
@@ -343,7 +345,8 @@ run_ids_integration() {
 # overlap. The exception is test_crash_composition, which takes most of
 # the time and uses a per-process directory: both of its runs start first,
 # in pool 1 with the other normal-loop suites; pool 2 then runs the other
-# release-loop suites.
+# release-loop suites. test_region_ring runs last, by itself: it counts page
+# faults, and other suites' disk and processor load would raise the count.
 # default_jobs [CGROUP_ROOT] — the CPUs this process may use: nproc (which
 # honours the CPU affinity mask), capped by a cgroup CPU quota when one is
 # set (v2 cpu.max, or v1 cpu.cfs_quota_us / cpu.cfs_period_us), since a
@@ -395,13 +398,17 @@ build_objs release "$CFLAGS_RELEASE" || exit 1
 spawn "$MODE" "$CFLAGS" test_crash_composition
 spawn release "$CFLAGS_RELEASE" test_crash_composition
 for TEST in "${TESTS[@]}"; do
-    [ "$TEST" = test_crash_composition ] || spawn "$MODE" "$CFLAGS" "$TEST"
+    case "$TEST" in test_crash_composition|test_region_ring) continue ;; esac
+    spawn "$MODE" "$CFLAGS" "$TEST"
 done
 drain
 for TEST in "${TESTS[@]}"; do
-    [ "$TEST" = test_crash_composition ] || spawn release "$CFLAGS_RELEASE" "$TEST"
+    case "$TEST" in test_crash_composition|test_region_ring) continue ;; esac
+    spawn release "$CFLAGS_RELEASE" "$TEST"
 done
 drain
+spawn "$MODE" "$CFLAGS" test_region_ring; drain
+spawn release "$CFLAGS_RELEASE" test_region_ring; drain
 
 # ── Normal mode ────────────────────────────────────────────────────────────
 OBJDIR="$OBJ_ROOT/$MODE"
