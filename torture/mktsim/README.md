@@ -342,7 +342,10 @@ committed records already archived (L < C + 1).
 
 Planted defects:
 - `MKTSIM_RECLAIM_AHEAD_OF_MARK=1` — the snapshotter unlinks one payload file
-  beyond the mark. Observed failing: `verify: MISSING HISTORY at index
+  beyond the mark that holds a committed message (an empty one, left by a
+  trader killed before its first commit, can go without loss: until
+  2026-12-23 the plant took those too, and the run rightly passed). Observed
+  failing: `verify: MISSING HISTORY at index
   41562: payload_64_1 absent from archive/ and the live queue` →
   RESULT: FAIL (the missing range is identified; never a silent pass).
 - `MKTSIM_SNAPSHOTTER_OFF_BY_ONE=1` — the **snapshotter** writes `snap_<k>`

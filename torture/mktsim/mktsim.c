@@ -2429,6 +2429,36 @@ typedef struct {
     int64_t     skipped;
 } ArchTail;
 
+/* How many committed messages lie in payload file <aid, fn>, by the header files
+ * now in the live queue. An entry is one 8-byte word, 0 until its message is
+ * committed: appender id in the top byte, payload position below. */
+static int64_t committed_in_file(const char *qdir, unsigned aid, long long fn)
+{
+    int64_t found = 0;
+    DIR *qd = opendir(qdir);
+    if (!qd) return 0;
+    struct dirent *de;
+    while ((de = readdir(qd))) {
+        long long hn;
+        if (sscanf(de->d_name, "header_%lld", &hn) != 1) continue;
+        char path[1100 + 280];
+        snprintf(path, sizeof path, "%s/%s", qdir, de->d_name);
+        FILE *f = fopen(path, "r");
+        if (!f) continue;
+        uint64_t ent[512];
+        size_t got;
+        while ((got = fread(ent, 8, 512, f)) > 0) {
+            for (size_t i = 0; i < got; i++) {
+                if (ent[i] != 0 && ent[i] >> 56 == aid &&
+                    (long long)((ent[i] & ((UINT64_C(1) << 56) - 1)) / (uint64_t)MAX_FILE_SIZE) == fn) found++;
+            }
+        }
+        fclose(f);
+    }
+    closedir(qd);
+    return found;
+}
+
 /* One tail round. Returns 0 (round done), 1 (soft error: caller retries), or
  * 2 (fatal error: caller aborts). */
 static int archiver_tail(MmapqIndexedArchiver *a, ArchTail *c)
@@ -2494,12 +2524,15 @@ static int archiver_tail(MmapqIndexedArchiver *a, ArchTail *c)
     }
     /* planted defect MKTSIM_RECLAIM_AHEAD_OF_MARK: unlink one payload
      * file beyond the mark (not listed, not copied) — the verifier must
-     * fail with the missing range identified. */
+     * fail with the missing range identified. Only a file that holds a
+     * committed message will do: one whose appender was killed before its
+     * first commit can go without loss, and the run then rightly passes.
+     * With no such file yet, the plant stays armed for the next round. */
     if (c->plant_armed && !c->plant_fired && n > 0) {
         DIR *qd = opendir(c->qdir);
         if (qd) {
             char victim[280] = {0};
-            int64_t vbest = -1;
+            int64_t vbest = -1, vheld = 0;
             struct dirent *de;
             while ((de = readdir(qd))) {
                 unsigned aid; long long fn;
@@ -2509,7 +2542,11 @@ static int archiver_tail(MmapqIndexedArchiver *a, ArchTail *c)
                     const char *b = strrchr(marks[i], '/');
                     if (!strcmp(b ? b + 1 : marks[i], de->d_name)) { marked = 1; break; }
                 }
-                if (!marked && (vbest < 0 || fn < vbest)) { vbest = fn; snprintf(victim, sizeof victim, "%s", de->d_name); }
+                if (marked || (vbest >= 0 && fn >= vbest)) continue;
+                int64_t held = committed_in_file(c->qdir, aid, fn);
+                if (held == 0) continue;
+                vbest = fn; vheld = held;
+                snprintf(victim, sizeof victim, "%s", de->d_name);
             }
             closedir(qd);
             if (victim[0]) {
@@ -2517,7 +2554,8 @@ static int archiver_tail(MmapqIndexedArchiver *a, ArchTail *c)
                 snprintf(vp, sizeof vp, "%s/%s", c->qdir, victim);
                 if (unlink(vp) == 0) {
                     c->plant_fired = 1;
-                    printf("PLANT reclaim-ahead-of-mark: unlinked live file %s\n", victim);
+                    printf("PLANT reclaim-ahead-of-mark: unlinked live file %s holding %lld committed messages\n",
+                           victim, (long long)vheld);
                     fflush(stdout);
                 }
             }
