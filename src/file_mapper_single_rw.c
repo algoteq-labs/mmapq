@@ -153,6 +153,26 @@ static void rw_pretouch(uintptr_t addr, int32_t region_length,
     (void)region_length;
 }
 
+/* populate_write, with the test hook that fails it (internal/test_hooks.h). */
+#ifdef MMAPQ_TEST_HOOKS
+static atomic_int rw_populate_errno;       /* 0 = disarmed */
+static atomic_int rw_populate_failures;
+void mmapq_test_hook_set_populate_write_errno(int err)
+{
+    atomic_store(&rw_populate_failures, 0);
+    atomic_store(&rw_populate_errno, err);
+}
+int mmapq_test_hook_populate_write_failures(void) { return atomic_load(&rw_populate_failures); }
+#endif
+static int rw_populate_write(void *addr, size_t length)
+{
+#ifdef MMAPQ_TEST_HOOKS
+    int err = atomic_load(&rw_populate_errno);
+    if (err != 0) { atomic_fetch_add(&rw_populate_failures, 1); errno = err; return -1; }
+#endif
+    return populate_write(addr, length);
+}
+
 /* CAND-41 test hook — see internal/test_hooks.h. Atomic: it is armed on
  * the test's thread and taken on the async mapper thread (rw_map runs
  * there with asynchronous mapping). WPE-ASYNC-ARM-RACE-01: it fails ONE
@@ -295,6 +315,29 @@ static uintptr_t rw_map(FileMapper *self, int64_t position, int32_t length)
 
     int rerr = rw_reserve(impl, position, length);
     if (rerr != 0) return rw_fail(rerr);   /* ENOSPC: MMAPQ_EIO, not SIGBUS */
+
+    /* A region this call found the file too short for: prepare all of it in one
+     * pass. MAP_POPULATE + rw_pretouch below reaches the same page state in two,
+     * a read fault and then, on filesystems that track dirty pages, a write
+     * fault per page. Still on the mapping thread and before the region is
+     * published (Anti-Pattern C). extended_bytes comes from the length read
+     * before the lock, so a mapper that loses the race to grow the file also
+     * takes this path; preparing a page twice is harmless. A region found
+     * already long enough keeps MAP_POPULATE alone: preparing those too made
+     * three writers on ext4 17 % slower (2026-12-21). On any failure, a kernel
+     * without the call included, fall through to the path below. */
+    if (extended_bytes >= (int32_t)sizeof(int64_t)) {
+        void *prepared = mmap(NULL, (size_t)length,
+                              PROT_READ | PROT_WRITE,
+                              MAP_SHARED, impl->fd, (off_t)position);
+        if (prepared != MAP_FAILED) {
+            if (rw_populate_write(prepared, (size_t)length) == 0) {
+                huge_pages_hint(prepared, (size_t)length);
+                return (uintptr_t)prepared;
+            }
+            munmap(prepared, (size_t)length);
+        }
+    }
 
     void *addr = mmap(NULL, (size_t)length,
                       PROT_READ | PROT_WRITE,

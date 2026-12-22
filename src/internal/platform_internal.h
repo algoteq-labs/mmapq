@@ -25,6 +25,29 @@ static inline void huge_pages_hint(void *addr, size_t length)
 #endif
 }
 
+/* Linux 5.14. Defined here for builds against older C library headers: whether
+ * the call works is decided at run time, by the running kernel. */
+#if defined(__linux__) && !defined(MADV_POPULATE_WRITE)
+#define MADV_POPULATE_WRITE 23
+#endif
+
+/**
+ * populate_write — make every page of a mapped range present and writable,
+ * without reading or changing its contents. The calling thread takes the
+ * page faults. Returns 0, or -1 with errno set (EINVAL on a kernel without
+ * MADV_POPULATE_WRITE).
+ */
+static inline int populate_write(void *addr, size_t length)
+{
+#ifdef MADV_POPULATE_WRITE
+    return madvise(addr, length, MADV_POPULATE_WRITE);
+#else
+    (void)addr; (void)length;
+    errno = EINVAL;
+    return -1;
+#endif
+}
+
 /**
  * page_size — OS memory page size in bytes (cached after first call).
  *

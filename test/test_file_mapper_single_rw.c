@@ -2,6 +2,7 @@
 #include "internal/file_mapper.h"
 #include "internal/file_initialiser.h"
 
+#include <errno.h>
 #include <fcntl.h>
 #include <unistd.h>
 #include <sys/stat.h>
@@ -231,6 +232,36 @@ void test_rw_concurrent_growth_never_shrinks(void)
     file_mapper_close(b); mmapqi_file_mapper_destroy(b);
     unlink(GROW_FILE);
 }
+
+/* A kernel without MADV_POPULATE_WRITE: the map falls back to MAP_POPULATE and
+ * the pre-touch. Forced, because on a current kernel no other test gets there. */
+void test_rw_map_falls_back_without_populate_write(void)
+{
+    unlink(GROW_FILE);
+    int fd = open(GROW_FILE, O_RDWR | O_CREAT | O_EXCL, 0644);   /* length 0: the map extends it */
+    TEST_ASSERT_TRUE(fd >= 0);
+    close(fd);
+    FileMapper *m = NULL;
+    TEST_ASSERT_EQUAL_INT(0, mmapqi_file_mapper_single_rw_create(
+        GROW_FILE, 16 * GROW_REGION, mmapqi_file_init_none, NULL, 1, &m));
+    mmapq_test_hook_set_populate_write_errno(EINVAL);
+    uintptr_t addr = file_mapper_map(m, GROW_REGION, GROW_REGION);
+    int failures = mmapq_test_hook_populate_write_failures();
+    mmapq_test_hook_set_populate_write_errno(0);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(1, failures, "the map never tried populate_write");
+    TEST_ASSERT_TRUE(addr != FILE_MAPPER_NULL_ADDRESS && addr != FILE_MAPPER_IO_ERROR
+                     && addr != FILE_MAPPER_FILE_NOT_FOUND);
+    for (int i = 0; i < GROW_REGION; i++)
+        TEST_ASSERT_EQUAL_HEX8(0, ((volatile unsigned char *)addr)[i]);
+    ((volatile unsigned char *)addr)[GROW_REGION - 1] = GROW_SENTINEL;
+    file_mapper_unmap(m, addr, GROW_REGION, GROW_REGION);
+
+    addr = file_mapper_map(m, GROW_REGION, GROW_REGION);
+    TEST_ASSERT_EQUAL_HEX8(GROW_SENTINEL, ((volatile unsigned char *)addr)[GROW_REGION - 1]);
+    file_mapper_unmap(m, addr, GROW_REGION, GROW_REGION);
+    file_mapper_close(m); mmapqi_file_mapper_destroy(m);
+    unlink(GROW_FILE);
+}
 #endif
 
 /* ── main ────────────────────────────────────────────────────────────────── */
@@ -246,6 +277,7 @@ int main(void)
     RUN_TEST(test_rw_close_is_idempotent);
 #ifdef MMAPQ_TEST_HOOKS
     RUN_TEST(test_rw_concurrent_growth_never_shrinks);
+    RUN_TEST(test_rw_map_falls_back_without_populate_write);
 #endif
     return UNITY_END();
 }
