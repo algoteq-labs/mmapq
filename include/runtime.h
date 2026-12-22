@@ -50,10 +50,15 @@
  *   Returns work done (0 = idle, >0 = useful work performed).
  *   Must not block: every other executable on the runtime waits with it.
  *   The queue's own region mapper is the one exception. It does file I/O
- *   while mapping, and on a disk filesystem it can wait several
- *   milliseconds for a journal commit, so queues that share a runtime can
- *   delay each other's mapping by that long. Give a queue its own runtime
- *   if that matters.
+ *   while mapping a region and, every few milliseconds while a writer is
+ *   busy, while keeping the pages ahead of the writer writable. On a disk
+ *   filesystem either can wait several milliseconds for a journal commit,
+ *   so queues that share a runtime can delay each other by that long. Give
+ *   a queue its own runtime if that matters.
+ *   A wait while mapping a newly extended region can also hold up every
+ *   other thread of the process that calls mmap() or munmap(), so a queue
+ *   that maps synchronously or on another runtime too. Only a separate
+ *   process rules that out.
  *   Must not call unregister() on a different MmapqExecutable.
  *   May call unregister(self) to deregister itself from within execute().
  *
@@ -358,6 +363,10 @@ int mmapq_runtime_get_instance(
 /**
  * Get the singleton region mapper MmapqRuntime.
  * Creates it with backoff idle strategy if it does not exist.
+ * Every queue in the process that uses it shares one mapping thread, so a
+ * slow disk wait for one queue delays the others. Create a runtime with
+ * mmapq_runtime_create() for a queue that must not share that thread; see
+ * execute() above for what that does not isolate.
  * out: on success, set to the region mapper runtime (caller-owned ref)
  * Returns: 0 on success, or an MMAPQ_* error code
  */
