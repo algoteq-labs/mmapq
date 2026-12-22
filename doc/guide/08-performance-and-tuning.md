@@ -12,9 +12,9 @@ normally; it is not a guarantee of zero stalls.
   to the mapper. Writers trigger premap at the start of each region;
   readers at the halfway point. The mapper also keeps the pages just ahead
   of a steady writer writable, so that the kernel writing the queue files to
-  disk does not stall the writer (on ext4 such a stall was 8–9 ms). This
-  needs Linux 5.14. It does not cover the first messages after a pause,
-  or a batch held open for more than a few milliseconds.
+  disk does not stall the writer (on ext4 such a stall was 8–9 ms). It does
+  not cover the first messages after a pause, or a batch held open for more
+  than a few milliseconds.
 - **Sync**: no background thread; mapping happens on the calling thread.
   Simplest, and the right choice for the read side when latency matters
   more than throughput.

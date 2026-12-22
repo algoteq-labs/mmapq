@@ -444,6 +444,47 @@ int mmapqi_region_async_process_request(Region *r)
     return 0;
 }
 
+/* Take the write fault of every page in the range with a CAS (0 -> 0) on one
+ * word of it, as rw_pretouch does before a region is published. Here the
+ * region is in use. Each CAS is one atomic step that writes back the value it
+ * read or writes nothing, so it cannot lose a byte the producer stores.
+ *
+ * Not MADV_POPULATE_WRITE: it holds the process's memory-map lock while it
+ * waits for the filesystem, so every mmap() and munmap() in the process waits
+ * too, a synchronous queue's included (180 ms of a 200 ms freeze, Linux 6.8
+ * and 6.18, 2026-12-22). A store that waits held up only itself there.
+ *
+ * The first CAS fails on a page that holds data. On x86-64 a failed CAS still
+ * takes the write fault. Elsewhere it may not store at all (ARM64), so a second
+ * one writes back the value just read; if that fails too, the producer has
+ * stored there meanwhile and the page is writable.
+ *
+ * In C11 terms this races with the producer's memcpy, which is not atomic, and
+ * ThreadSanitizer would say so. In the hardware the CAS is ordered against
+ * every plain store to its word. So this function alone is left out of the
+ * race check. No SIGBUS that the producer would not take itself: a queue
+ * file's length only grows and its blocks are reserved (file_mapper_single_rw.c). */
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((noinline, no_sanitize("thread")))
+#endif
+static void retouch_pages(uintptr_t address, int64_t length)
+{
+    long page = page_size();
+    for (int64_t offset = 0; offset < length; offset += page) {
+        _Atomic int64_t *word = (_Atomic int64_t *)(address + (uintptr_t)offset);
+        int64_t value = 0;
+        if (!atomic_compare_exchange_strong_explicit(word, &value, 0, memory_order_relaxed, memory_order_relaxed)) {
+#if !defined(__x86_64__)
+            atomic_compare_exchange_strong_explicit(word, &value, value, memory_order_relaxed, memory_order_relaxed);
+#endif
+        }
+    }
+}
+
+#ifdef MMAPQ_TEST_HOOKS
+void mmapq_test_hook_retouch_pages(void *address, int64_t length) { retouch_pages((uintptr_t)address, length); }
+#endif
+
 int mmapqi_region_async_retouch(Region *r, int64_t position, int64_t length,
                                 uint64_t now_ns, uint64_t min_age_ns)
 {
@@ -452,10 +493,7 @@ int mmapqi_region_async_retouch(Region *r, int64_t position, int64_t length,
     if (get_state(impl) != &MAPPED_OPS || impl->position != start) return 0;
     if (now_ns - impl->mapped_ns < min_age_ns) return 0;
     int64_t to_end = start + impl->region_size - position;
-    /* The result is ignored: a page left read-only costs the producer the
-     * fault it would have taken anyway. */
-    (void)populate_write((void *)(impl->address + (uintptr_t)(position - start)),
-                         (size_t)(length < to_end ? length : to_end));
+    retouch_pages(impl->address + (uintptr_t)(position - start), length < to_end ? length : to_end);
     return 1;
 }
 

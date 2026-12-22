@@ -16,6 +16,9 @@
 #include <stdatomic.h>
 #include <sched.h>
 #include <pthread.h>
+#include <string.h>
+#include <time.h>
+#include <sys/mman.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -505,6 +508,59 @@ void test_batch_retouch_of_regions_in_use_keeps_every_byte(void)
     TEST_ASSERT_EQUAL_INT(0, retouch_bad);
     cleanup();
 }
+
+/* The re-touch writes to pages the producer is storing to, so its touch must
+ * be one atomic step: a load and a store apart would put back an old value
+ * over the producer's bytes. The runtime thread's sweeps seldom meet the
+ * producer on the same word (a touch that was not atomic passed the two tests
+ * above), so here a thread touches the very word being written, without a
+ * pause, while plain memcpy fills it in pieces. */
+#define TOUCH_WORDS 512
+static unsigned char *touch_page;
+static _Atomic int    touch_word, touch_stop;
+static void *toucher(void *arg)
+{
+    int64_t n = 0;
+    while (!atomic_load_explicit(&touch_stop, memory_order_relaxed)) {
+        mmapq_test_hook_retouch_pages(touch_page + 8 * atomic_load_explicit(&touch_word, memory_order_relaxed), 1);
+        n++;
+    }
+    *(int64_t *)arg = n;
+    return NULL;
+}
+
+void test_retouch_of_the_word_being_written_keeps_every_byte(void)
+{
+    touch_page = mmap(NULL, TOUCH_WORDS * 8, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    TEST_ASSERT(touch_page != MAP_FAILED);
+    atomic_store(&touch_stop, 0);
+    int64_t touches = 0, words = 0, lost = 0;
+    pthread_t th;
+    TEST_ASSERT_EQUAL_INT(0, pthread_create(&th, NULL, toucher, &touches));
+    struct timespec t0, t;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    do {
+        memset(touch_page, 0, TOUCH_WORDS * 8);
+        for (int w = 0; w < TOUCH_WORDS; w++) {
+            unsigned char v[8];
+            for (int i = 0; i < 8; i++) v[i] = (unsigned char)(1 + (words + i) % 255);
+            size_t cut = (size_t)(words % 9);
+            atomic_store_explicit(&touch_word, w, memory_order_relaxed);
+            memcpy(touch_page + 8 * w, v, cut);
+            memcpy(touch_page + 8 * w + cut, v + cut, 8 - cut);
+            words++;
+        }
+        for (int w = 0; w < TOUCH_WORDS; w++)
+            for (int i = 0; i < 8; i++)
+                lost += touch_page[8 * w + i] != (unsigned char)(1 + (words - TOUCH_WORDS + w + i) % 255);
+        clock_gettime(CLOCK_MONOTONIC, &t);
+    } while ((t.tv_sec - t0.tv_sec) * 1000 + (t.tv_nsec - t0.tv_nsec) / 1000000 < 1000);
+    atomic_store(&touch_stop, 1);
+    pthread_join(th, NULL);
+    munmap(touch_page, TOUCH_WORDS * 8);
+    TEST_ASSERT_GREATER_THAN_INT64_MESSAGE(1000, touches, "the touch hardly ran: the test proves nothing");
+    TEST_ASSERT_EQUAL_INT64_MESSAGE(0, lost, "the re-touch put old bytes back over the producer's");
+}
 #endif
 
 int main(void)
@@ -519,6 +575,7 @@ int main(void)
 #ifdef MMAPQ_TEST_HOOKS
     RUN_TEST(test_retouch_of_regions_in_use_keeps_every_byte);
     RUN_TEST(test_batch_retouch_of_regions_in_use_keeps_every_byte);
+    RUN_TEST(test_retouch_of_the_word_being_written_keeps_every_byte);
 #endif
     return UNITY_END();
 }

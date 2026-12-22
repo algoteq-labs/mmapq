@@ -134,6 +134,9 @@ int  mmapq_test_hook_populate_write_failures(void);
  * last set. */
 void    mmapq_test_hook_set_retouch_min_age_ns(uint64_t ns);
 int64_t mmapq_test_hook_retouch_calls(void);
+/* retouch_pages: the re-touch's own page touch (region_async.c), callable
+ * directly, so a test can aim it at the word being written. */
+void    mmapq_test_hook_retouch_pages(void *address, int64_t length);
 
 /* CAND-58 walk pins (audit/CAND-58-spec.md v2.2 §6). The four setters
  * install process-global callbacks (NULL disarms); the counter getter backs
