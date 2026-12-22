@@ -383,6 +383,17 @@ static void wait_counting_frozen(CountingExec *ce)
     TEST_ASSERT_EQUAL_INT(1, frozen);
 }
 
+/* A frozen count does not order the free after the runtime thread's last use of
+ * ce: counting_execute reads work_to_return after it has counted, and
+ * ThreadSanitizer reported that read against the free in about 1 run of 20.
+ * destroy() joins the thread. */
+static void destroy_runtime_then_free(CountingExec *ce)
+{
+    mmapq_runtime_destroy(rt);
+    rt = NULL;
+    free(ce);
+}
+
 /* First CPU in the process's current affinity mask. */
 static int first_allowed_cpu(void)
 {
@@ -651,7 +662,7 @@ void test_deregister_executable_stops_target(void)
 
     /* the DeregisterExecutable freed itself — nothing in this test frees
      * `dereg`; the ASan/LSan loop proves it */
-    free(ce);
+    destroy_runtime_then_free(ce);
 }
 
 /* runtime.h:301-309 — deregister_executable_create_with_free: "Like
@@ -680,7 +691,7 @@ void test_deregister_executable_with_free_frees_ctx(void)
 
     /* ctx_to_free was freed by the dereg executable after unregistration —
      * nothing in this test frees it; the ASan/LSan loop proves no leak */
-    free(ce);
+    destroy_runtime_then_free(ce);
 }
 
 /* mmap_platform.h:157-162 — thread_set_affinity: "pin the current thread
