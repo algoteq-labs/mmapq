@@ -88,4 +88,9 @@ void mmapqi_region_ring_accessor_set_floor_check(
 #define REGION_RING_ACCESSOR_DEFAULT_PREMAP_RATIO   0.5
 #define REGION_RING_ACCESSOR_DEFAULT_REGIONS_AHEAD  1
 
+/* The accessor's ring: see the same names in region_ring.h. */
+void mmapqi_region_ring_accessor_set_retouch(RegionAccessor *acc, const _Atomic int64_t *frontier,
+                                             int64_t align, int64_t min_window);
+int  mmapqi_region_ring_accessor_close_detached(RegionAccessor *acc);
+
 #endif /* REGION_RING_ACCESSOR_H */

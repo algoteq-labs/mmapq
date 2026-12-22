@@ -161,6 +161,19 @@ void mmapqi_region_ring_accessor_set_floor_check(
     impl->floor_ctx   = ctx;
 }
 
+/* ── Re-touch: forwarded to the ring ─────────────────────────────────────── */
+
+void mmapqi_region_ring_accessor_set_retouch(RegionAccessor *acc, const _Atomic int64_t *frontier,
+                                             int64_t align, int64_t min_window)
+{
+    mmapqi_region_ring_set_retouch(((RingAccessorImpl *)acc->impl)->ring, frontier, align, min_window);
+}
+
+int mmapqi_region_ring_accessor_close_detached(RegionAccessor *acc)
+{
+    return mmapqi_region_ring_close_detached(((RingAccessorImpl *)acc->impl)->ring);
+}
+
 /* ── wrap_no_premap — random access, no premap ───────────────────────────── */
 
 static WrapResult ring_accessor_wrap_no_premap(RegionAccessor *self, int64_t position, Buffer *buffer)

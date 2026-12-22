@@ -116,7 +116,78 @@ typedef struct {
     Region    **regions;
     int         ring_size;
     MmapqExecutable  exec;  /* embedded — registered with MmapqRuntime */
+    int              region_size;
+    /* Re-touch state. The frontier is the producer's position, owned by the
+     * appender; NULL = off. The rest is the runtime thread's. */
+    _Atomic(const _Atomic int64_t *) retouch_frontier;
+    int64_t          retouch_align;
+    int64_t          retouch_min_window;
+    int64_t          retouch_last;
+    uint64_t         retouch_last_ns;
 } AsyncMappingImpl;
+
+/* ── Re-touch ────────────────────────────────────────────────────────────────
+ *
+ * Mapping a region leaves its pages writable, but not for good: writeback
+ * write-protects a page again when it writes it out. The producer's next store
+ * then faults and, on ext4, can wait 8-9 ms for a journal commit (2026-12-21).
+ * So the runtime thread makes the pages just ahead of the producer writable
+ * again. It takes that wait itself, inside execute(), as it already does for
+ * the file I/O of a map; other rings on the same runtime wait with it.
+ */
+#define RETOUCH_INTERVAL_NS UINT64_C(4000000)
+#define RETOUCH_LEAD_NS     20000000.0           /* over twice the ~9 ms wait */
+#define RETOUCH_MIN_AGE_NS  UINT64_C(50000000)   /* mapped just now: still writable */
+#define RETOUCH_MAX_WINDOW  INT64_C(4194304)     /* bounds one sweep on large regions */
+
+#ifdef MMAPQ_TEST_HOOKS
+static _Atomic uint64_t retouch_min_age_ns = RETOUCH_MIN_AGE_NS;
+static _Atomic int64_t  retouch_calls;
+void mmapq_test_hook_set_retouch_min_age_ns(uint64_t ns)
+{
+    atomic_store(&retouch_calls, 0);
+    atomic_store(&retouch_min_age_ns, ns);
+}
+int64_t mmapq_test_hook_retouch_calls(void) { return atomic_load(&retouch_calls); }
+#define RETOUCH_AGE()     atomic_load(&retouch_min_age_ns)
+#define RETOUCH_NOTE(n)   atomic_fetch_add(&retouch_calls, (n))
+#else
+#define RETOUCH_AGE()     RETOUCH_MIN_AGE_NS
+#define RETOUCH_NOTE(n)   ((void)(n))
+#endif
+
+static void async_retouch(AsyncMappingImpl *impl)
+{
+    /* acquire: pairs with the release in mmapqi_region_ring_set_retouch, which
+     * publishes the other retouch_* fields. */
+    const _Atomic int64_t *frontier = atomic_load_explicit(&impl->retouch_frontier, memory_order_acquire);
+    if (frontier == NULL) return;
+    uint64_t now = mmapq_monotonic_nanos();
+    if (now - impl->retouch_last_ns < RETOUCH_INTERVAL_NS) return;
+    /* relaxed: a hint. Nothing is read through it, and a stale value only
+     * moves the window. */
+    int64_t frontier_now = atomic_load_explicit(frontier, memory_order_relaxed);
+    /* An idle producer: stop, or its pages would be written out for ever. */
+    if (frontier_now < 0 || frontier_now == impl->retouch_last) return;
+
+    int64_t from   = frontier_now & ~(impl->retouch_align - 1);
+    int64_t before = impl->retouch_last & ~(impl->retouch_align - 1);
+    int64_t window = impl->retouch_min_window;
+    if (impl->retouch_last >= 0 && from > before) {
+        double ahead = (double)(from - before) / (double)(now - impl->retouch_last_ns) * RETOUCH_LEAD_NS;
+        if (ahead > (double)RETOUCH_MAX_WINDOW) ahead = (double)RETOUCH_MAX_WINDOW;
+        if (ahead > (double)window) window = (int64_t)ahead;
+    }
+    impl->retouch_last    = frontier_now;
+    impl->retouch_last_ns = now;
+
+    int64_t region_size = impl->region_size, end = from + window;
+    for (int64_t p = from; p < end; p = (p / region_size + 1) * region_size) {
+        int calls = mmapqi_region_async_retouch(impl->regions[(p / region_size) & (impl->ring_size - 1)],
+                                                p, end - p, now, RETOUCH_AGE());
+        RETOUCH_NOTE(calls);
+    }
+}
 
 static int async_mapping_execute(MmapqExecutable *self)
 {
@@ -125,6 +196,7 @@ static int async_mapping_execute(MmapqExecutable *self)
     for (int i = 0; i < impl->ring_size; i++) {
         work += mmapqi_region_async_process_request(impl->regions[i]);
     }
+    async_retouch(impl);   /* not counted as work: it must not keep the thread from idling */
     return work;
 }
 
@@ -359,6 +431,24 @@ static void async_ring_close(RegionRing *self)
     file_mapper_close(impl->file_mapper);
 }
 
+void mmapqi_region_ring_set_retouch(RegionRing *ring, const _Atomic int64_t *frontier,
+                                    int64_t align, int64_t min_window)
+{
+    if (!ring->is_async) return;
+    AsyncMappingImpl *m = ((AsyncRingImpl *)ring->impl)->mapping_impl;
+    m->retouch_align      = align;
+    m->retouch_min_window = min_window;
+    m->retouch_last       = -1;
+    atomic_store_explicit(&m->retouch_frontier, frontier, memory_order_release);
+}
+
+int mmapqi_region_ring_close_detached(RegionRing *ring)
+{
+    if (!ring->is_async) return 0;
+    region_ring_close(ring);   /* a second close, from destroy, is a no-op */
+    return ((AsyncRingImpl *)ring->impl)->mapper_detached;
+}
+
 int mmapqi_region_ring_async_create(
     int         ring_size,
     int32_t     region_size,
@@ -412,6 +502,7 @@ int mmapqi_region_ring_async_create(
     }
     mapping_impl->regions   = regions;
     mapping_impl->ring_size = ring_size;
+    mapping_impl->region_size = region_size;
     mapping_impl->exec.execute = async_mapping_execute;
     mapping_impl->exec.close   = async_mapping_close;
     mapping_impl->exec.ctx     = mapping_impl;

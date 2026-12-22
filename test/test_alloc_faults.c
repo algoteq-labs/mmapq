@@ -371,8 +371,8 @@ static int async_create_armed_size(size_t sz, long nth, MmapqRuntime *rt,
 void test_async_ring_impl_calloc_fail_no_uaf(void)
 {
     /* AsyncRingImpl's calloc in async_create — CAND-24 added timeout_ns,
-     * growing it 32 → 40 bytes: it is now the SECOND size-40 calloc
-     * (mapping_impl's is the first; sizeofs verified via gdb). Pre-fix it
+     * growing it 32 → 40 bytes; the re-touch state then grew mapping_impl
+     * past 40, so it is the FIRST size-40 calloc again. Pre-fix it
      * sat AFTER mmapq_runtime_register: the failure freed mapping_impl
      * while the runtime thread held it — 5/5 aborts (ASan
      * heap-use-after-free in async_mapping_execute region_ring.c:103 on
@@ -380,7 +380,7 @@ void test_async_ring_impl_calloc_fail_no_uaf(void)
      * thread involvement. */
     MmapqRuntime *rt = new_runtime();
     RegionRing *ring;
-    int rc = async_create_armed_size(40, 2, rt, &ring);
+    int rc = async_create_armed_size(40, 1, rt, &ring);
     mmapq_runtime_close(rt);
     mmapq_runtime_destroy(rt);
     if (ring) mmapqi_region_ring_destroy(ring);

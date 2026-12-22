@@ -128,6 +128,13 @@ void mmapq_test_hook_set_rw_extend_pre(void (*fn)(const char *path, int64_t curr
 void mmapq_test_hook_set_populate_write_errno(int err);
 int  mmapq_test_hook_populate_write_failures(void);
 
+/* retouch_min_age_ns: how long ago a region must have been mapped before the
+ * runtime thread re-touches it (region_ring.c); 0 = at once. Without it no
+ * short test reaches the re-touch. The getter counts re-touches since the
+ * last set. */
+void    mmapq_test_hook_set_retouch_min_age_ns(uint64_t ns);
+int64_t mmapq_test_hook_retouch_calls(void);
+
 /* CAND-58 walk pins (audit/CAND-58-spec.md v2.2 §6). The four setters
  * install process-global callbacks (NULL disarms); the counter getter backs
  * the retry pins' restart-count assertions. State lives in walk_classify.c;

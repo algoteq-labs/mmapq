@@ -151,6 +151,13 @@ int mmapqi_region_async_create(
 int  mmapqi_region_async_process_request(Region *r);  /* returns 1 if work done */
 void mmapqi_region_async_unmanage(Region *r);
 
+/* Make [position, position + length), clipped to the end of the region that
+ * holds position, writable again if r maps that region now and mapped it at
+ * least min_age_ns ago. Runtime thread only: it alone maps and unmaps, so the
+ * address stays valid throughout. Returns 1 if the kernel was asked. */
+int  mmapqi_region_async_retouch(Region *r, int64_t position, int64_t length,
+                                 uint64_t now_ns, uint64_t min_age_ns);
+
 /**
  * Destroy a Region and free all associated memory.
  * Calls close() then frees the Region struct and its impl.

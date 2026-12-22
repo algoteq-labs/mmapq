@@ -1,3 +1,5 @@
+#include "internal/platform_internal.h"
+#include "internal/region_ring_accessor.h"
 #include "indexed_appender.h"
 #include "internal/queue_meta.h"
 #include "internal/queue_region_accessor.h"
@@ -57,8 +59,10 @@ struct MmapqIndexedAppender {
 
     /* Append position state */
     int64_t current_index;
-    int64_t current_header_position;
-    int64_t current_payload_position;
+    /* Stored by the appending thread only; the runtime thread also reads them,
+     * to re-touch the pages ahead (region_ring.c). Use the accessors below. */
+    _Atomic int64_t current_header_position;
+    _Atomic int64_t current_payload_position;
     int64_t last_appended;   /* payload offset of the most recent append —
                               * commit() fast-path key (CAND-30)            */
 
@@ -96,6 +100,23 @@ struct MmapqIndexedAppender {
     int32_t              max_message_length;
 };
 
+/* ── Append position ─────────────────────────────────────────────────────────
+ * relaxed: the appending thread reads its own stores, and for the runtime
+ * thread the value is a hint that orders nothing (async_retouch). */
+static inline int64_t get_position(const _Atomic int64_t *position)
+{
+    return atomic_load_explicit(position, memory_order_relaxed);
+}
+static inline void set_position(_Atomic int64_t *position, int64_t value)
+{
+    atomic_store_explicit(position, value, memory_order_relaxed);
+}
+
+/* The least the runtime thread re-touches ahead of the append position: two
+ * header blocks (8,192 messages) and 16 payload pages of 4 KB. */
+#define RETOUCH_HEADER_MIN_WINDOW   (2 * MMAPQI_HEADER_BLOCK_BYTES)
+#define RETOUCH_PAYLOAD_MIN_WINDOW  65536
+
 /* ── Stream offset callbacks ─────────────────────────────────────────────── */
 
 static int64_t appender_start_of_stream(void *ctx)
@@ -107,7 +128,7 @@ static int64_t appender_start_of_stream(void *ctx)
 static int64_t appender_end_of_stream(void *ctx)
 {
     MmapqIndexedAppender *a = (MmapqIndexedAppender *)ctx;
-    return a->current_payload_position;
+    return get_position(&a->current_payload_position);
 }
 
 /* Archive line supplier for the uncommitted iterator (CAND-49 §3.9). */
@@ -151,7 +172,7 @@ static __attribute__((always_inline)) inline int write_padding_if_needed(
     MmapqIndexedAppender *a, int32_t length)
 {
     WrapResult r = region_accessor_wrap(a->payload_acc,
-                                         a->current_payload_position,
+                                         get_position(&a->current_payload_position),
                                          &a->payload_buf);
     if (r != WRAP_SUCCESS) return mmapqi_write_wrap_rc(r);   /* EIO or ETIMEDOUT */
 
@@ -176,11 +197,11 @@ static __attribute__((always_inline)) inline int write_padding_if_needed(
         memcpy(a->payload_buf.data + PAYLOAD_LENGTH_OFFSET, &pad_value, sizeof(int32_t));
     }
 
-    a->current_payload_position += capacity;
+    set_position(&a->current_payload_position, get_position(&a->current_payload_position) + capacity);
 
     /* Re-wrap at next region */
     r = region_accessor_wrap(a->payload_acc,
-                              a->current_payload_position,
+                              get_position(&a->current_payload_position),
                               &a->payload_buf);
     if (r != WRAP_SUCCESS) return mmapqi_write_wrap_rc(r);
     return 0;
@@ -216,7 +237,7 @@ static __attribute__((always_inline)) inline int write_payload(
     int prc = write_padding_if_needed(a, length);
     if (prc != 0) return prc;   /* MMAPQ_EIO or MMAPQ_ETIMEDOUT */
 
-    int64_t payload_offset = a->current_payload_position;
+    int64_t payload_offset = get_position(&a->current_payload_position);
 
     /* Write length prefix */
     memcpy(a->payload_buf.data + PAYLOAD_LENGTH_OFFSET, &length, sizeof(int32_t));
@@ -234,7 +255,7 @@ static __attribute__((always_inline)) inline int write_payload(
     /* Write payload bytes */
     memcpy(a->payload_buf.data + PAYLOAD_DATA_OFFSET, data, (size_t)length);
 
-    a->current_payload_position += PAYLOAD_LENGTH_SIZE + length;
+    set_position(&a->current_payload_position, get_position(&a->current_payload_position) + PAYLOAD_LENGTH_SIZE + length);
     a->last_appended           = payload_offset;
 
     *out_offset = payload_offset;
@@ -292,17 +313,17 @@ header_wrap_frontier_cold(MmapqIndexedAppender *a, WrapResult r)
         if (a->current_index < si) {
             if (!noted) { C59_HOOK_HEADER_NOT_FOUND_NOTE(); noted = 1; }
             a->current_index = si;
-            a->current_header_position = header_position(si);
+            set_position(&a->current_header_position, header_position(si));
         } else {
             /* create failure (not EEXIST), by cause: MMAPQ_EIO, or
              * MMAPQ_ETIMEDOUT at once for a transient errno
              * (mmapqi_write_errno_rc) */
             int crc = mmapqi_queue_region_accessor_header_create(
-                          a->rw_acc, a->current_header_position);
+                          a->rw_acc, get_position(&a->current_header_position));
             if (crc != 0) return crc;
         }
         r = region_accessor_wrap(a->header_acc,
-                                 a->current_header_position, &a->header_buf);
+                                 get_position(&a->current_header_position), &a->header_buf);
         if (r == WRAP_SUCCESS) return 0;
         if (r != WRAP_FILE_NOT_FOUND) return mmapqi_write_wrap_rc(r);
         if (si <= prev_floor) {
@@ -343,7 +364,7 @@ static __attribute__((always_inline)) inline int
 header_wrap_frontier(MmapqIndexedAppender *a)
 {
     WrapResult r = region_accessor_wrap(a->header_acc,
-                                        a->current_header_position,
+                                        get_position(&a->current_header_position),
                                         &a->header_buf);
     if (__builtin_expect(r == WRAP_SUCCESS, 1)) return 0;
     return header_wrap_frontier_cold(a, r);
@@ -361,7 +382,7 @@ static int move_to_last_header(MmapqIndexedAppender *a)
     while (attempts < MAX_LINEAR_ATTEMPTS_BEFORE_SEARCH) {
         attempts++;
         a->current_index++;
-        a->current_header_position = header_position(a->current_index);
+        set_position(&a->current_header_position, header_position(a->current_index));
 
         int rc = header_wrap_frontier(a);
         if (rc != 0) return rc;
@@ -390,7 +411,7 @@ static int move_to_last_header(MmapqIndexedAppender *a)
         a->current_index = start_index;
     }
 
-    a->current_header_position = header_position(a->current_index);
+    set_position(&a->current_header_position, header_position(a->current_index));
 
     int rc = header_wrap_frontier(a);
     if (rc != 0) return rc;
@@ -435,7 +456,7 @@ static __attribute__((always_inline)) inline int commit_header(MmapqIndexedAppen
 
     *out_index = a->current_index;
     a->current_index++;
-    a->current_header_position = header_position(a->current_index);
+    set_position(&a->current_header_position, header_position(a->current_index));
 
     return 0;
 }
@@ -582,8 +603,9 @@ static int initialise_append_position(MmapqIndexedAppender *a, int64_t start_ind
         a->current_index = start_index;
         int64_t anchor = appender_join_anchor(a->appender_meta);
         if (anchor < walk_floor) anchor = walk_floor;   /* the restart floor */
-        int wrc = walk_payload_to_end(a, anchor,
-                                      &a->current_payload_position);
+        int64_t stream_end = get_position(&a->current_payload_position);
+        int wrc = walk_payload_to_end(a, anchor, &stream_end);
+        set_position(&a->current_payload_position, stream_end);
         if (wrc != 0) return wrc;
     } else {
         a->current_index = last_index + 1;
@@ -611,8 +633,9 @@ static int initialise_append_position(MmapqIndexedAppender *a, int64_t start_ind
              * end of the stream */
             int64_t anchor = appender_join_anchor(a->appender_meta);
             if (anchor < walk_floor) anchor = walk_floor;   /* the restart floor */
-            int wrc = walk_payload_to_end(a, anchor,
-                                          &a->current_payload_position);
+            int64_t stream_end = get_position(&a->current_payload_position);
+            int wrc = walk_payload_to_end(a, anchor, &stream_end);
+            set_position(&a->current_payload_position, stream_end);
             if (wrc != 0) return wrc;
         } else {
             /*
@@ -697,11 +720,11 @@ static int initialise_append_position(MmapqIndexedAppender *a, int64_t start_ind
                 probing = next_probing;
             }
 
-            a->current_payload_position = probing;
+            set_position(&a->current_payload_position, probing);
         }
     }
 
-    a->current_header_position = header_position(a->current_index);
+    set_position(&a->current_header_position, header_position(a->current_index));
 
     /*
      * Step 4: Eager-wrap RW regions to trigger file creation and initial
@@ -710,7 +733,7 @@ static int initialise_append_position(MmapqIndexedAppender *a, int64_t start_ind
      */
     int join_rc = header_wrap_frontier(a);
     if (join_rc != 0) return join_rc;
-    WrapResult pr = region_accessor_wrap(a->payload_acc, a->current_payload_position, &a->payload_buf);
+    WrapResult pr = region_accessor_wrap(a->payload_acc, get_position(&a->current_payload_position), &a->payload_buf);
     if (pr != WRAP_SUCCESS) return mmapqi_write_wrap_rc(pr);
     return 0;
 }
@@ -761,8 +784,8 @@ static int appender_create_internal(
     a->closed       = 0;
 
     a->current_index           = MMAPQ_INDEXED_APPENDER_NOT_INITIALISED;
-    a->current_header_position = MMAPQ_INDEXED_APPENDER_NOT_INITIALISED;
-    a->current_payload_position = MMAPQ_INDEXED_APPENDER_NOT_INITIALISED;
+    set_position(&a->current_header_position, MMAPQ_INDEXED_APPENDER_NOT_INITIALISED);
+    set_position(&a->current_payload_position, MMAPQ_INDEXED_APPENDER_NOT_INITIALISED);
 
     /* CAND-49 §3.3: the outstanding-offset set is allocated at create
      * (initial capacity 16 slots = 15 + the standing spare), so the
@@ -938,6 +961,11 @@ static int appender_create_internal(
         free(a);
         return init_rc;
     }
+
+    mmapqi_region_ring_accessor_set_retouch(a->header_acc, &a->current_header_position,
+                                            MMAPQI_HEADER_BLOCK_BYTES, RETOUCH_HEADER_MIN_WINDOW);
+    mmapqi_region_ring_accessor_set_retouch(a->payload_acc, &a->current_payload_position,
+                                            page_size(), RETOUCH_PAYLOAD_MIN_WINDOW);
 
     *out = a;
     return 0;
@@ -1326,7 +1354,11 @@ void mmapq_indexed_appender_close(MmapqIndexedAppender *a)
         a->walk_payload = NULL;
     }
 
+    int detached = 0;
     if (a->rw_acc != NULL) {
+        /* Both rings, whatever the first returns: each has its own state. */
+        detached |= mmapqi_region_ring_accessor_close_detached(a->header_acc);
+        detached |= mmapqi_region_ring_accessor_close_detached(a->payload_acc);
         mmapqi_queue_region_accessor_close(a->rw_acc);
         a->rw_acc = NULL;
     }
@@ -1346,7 +1378,9 @@ void mmapq_indexed_appender_close(MmapqIndexedAppender *a)
 
     free(a->directory);
     free(a->queue_name);
-    free(a);
+    /* A ring that could not stop its runtime thread leaked its mapping state,
+     * and that state points at this struct's positions: leak the struct too. */
+    if (!detached) free(a);
 }
 
 /* Test-only reach (see internal/test_reach.h). */

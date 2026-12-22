@@ -3,6 +3,8 @@
 #include "indexed_queue.h"
 #include "indexed_appender.h"
 #include "runtime.h"
+#include "indexed_poller.h"
+#include "internal/test_hooks.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -328,6 +330,103 @@ void test_async_ring_close_slow_runtime_completes_without_deadline(void)
     assert_child_exits_zero(pid);
 }
 
+/* Child body: the ring closes give up on a held runtime thread, which then
+ * resumes. The re-touch reads the append position inside the appender, so the
+ * appender's close must leak the struct with the mapping state. Freeing it is a
+ * heap-use-after-free in async_retouch (ASan). */
+static void child_retouch_after_timed_out_close(void)
+{
+    MmapqIdleStrategy *idle = NULL;
+    if (mmapq_idle_strategy_busy_spin_create(&idle) != 0) _exit(2);
+    MmapqRuntime *rt = NULL;
+    if (mmapq_runtime_create("held-rt", idle, 2000000000ULL, NULL, NULL, &rt) != 0) _exit(2);
+    MmapqIndexedQueue *q = NULL;
+    if (mmapq_indexed_queue_create(DIR, QUEUE, REGION_SZ, RING_SZ, 1,
+                                   MAX_FILE, 0, 200000000ULL, 0, rt, rt, &q) != 0)
+        _exit(2);
+    MmapqIndexedAppender *a = NULL;
+    if (mmapq_indexed_queue_create_appender(q, &a) != 0 || a == NULL) _exit(2);
+    if (mmapq_indexed_appender_append(a, "x", 1) < 0) _exit(2);
+
+    static SlowExec held;
+    held.exec.execute = slow_mapper_execute;
+    held.exec.close   = slow_mapper_close;
+    held.exec.ctx     = &held;
+    if (mmapq_runtime_register(rt, &held.exec) != 1) _exit(2);
+    int entered = 0;
+    for (int i = 0; i < 5000 && !entered; i++) {
+        entered = atomic_load_explicit(&held.entered, memory_order_acquire);
+        usleep(1000);
+    }
+    if (!entered) _exit(2);
+
+    mmapq_indexed_appender_close(a);      /* every ring's wait expires */
+    atomic_store_explicit(&held.release, 1, memory_order_release);
+    usleep(100000);                       /* the resumed thread sweeps the rings */
+    mmapq_indexed_queue_close(q);
+    mmapq_runtime_close(rt);
+    _exit(0);                             /* not exit(): the leak is deliberate */
+}
+
+void test_retouch_after_timed_out_close_no_uaf(void)
+{
+    pid_t pid = fork();
+    TEST_ASSERT(pid >= 0);
+    if (pid == 0) child_retouch_after_timed_out_close();
+    assert_child_exits_zero(pid);
+}
+
+#ifdef MMAPQ_TEST_HOOKS
+static int     retouch_bad;
+static int64_t retouch_read;
+static MmapqNextMove retouch_check(int64_t index, uint8_t appender_id, const void *data, int32_t length, void *ctx)
+{
+    (void)index; (void)appender_id; (void)ctx;
+    const unsigned char *p = data;
+    if (length != 1 + (int32_t)(retouch_read % 200)) retouch_bad++;
+    for (int32_t i = 0; i < length; i++) if (p[i] != (unsigned char)(retouch_read + i)) { retouch_bad++; break; }
+    retouch_read++;
+    return MMAPQ_NEXT_ADVANCE;
+}
+
+/* The runtime thread re-touches regions the producer is writing. With the
+ * default age limit no short test gets there, so the limit is set to 0. */
+void test_retouch_of_regions_in_use_keeps_every_byte(void)
+{
+    enum { MESSAGES = 20000 };
+    mmapq_test_hook_set_retouch_min_age_ns(0);
+    MmapqRuntime *rt = NULL;
+    TEST_ASSERT_EQUAL_INT(0, mmapq_runtime_region_mapper(&rt));
+    MmapqIndexedQueue *q = NULL;
+    TEST_ASSERT_EQUAL_INT(0, mmapq_indexed_queue_create(DIR, QUEUE, REGION_SZ, RING_SZ, 1,
+                                                        MAX_FILE, 0, TIMEOUT, 0, rt, rt, &q));
+    MmapqIndexedAppender *a = NULL;
+    TEST_ASSERT_EQUAL_INT(0, mmapq_indexed_queue_create_appender(q, &a));
+    unsigned char m[256];
+    for (int64_t i = 0; i < MESSAGES; i++) {
+        int32_t length = 1 + (int32_t)(i % 200);
+        for (int32_t k = 0; k < length; k++) m[k] = (unsigned char)(i + k);
+        TEST_ASSERT_EQUAL_INT64(i, mmapq_indexed_appender_append(a, m, length));
+        if (i % 50 == 0) usleep(500);        /* ~200 ms in all: dozens of sweeps */
+    }
+    int64_t calls = mmapq_test_hook_retouch_calls();
+    mmapq_indexed_appender_close(a);
+    mmapq_test_hook_set_retouch_min_age_ns(UINT64_C(50000000));
+
+    MmapqIndexedPoller *p = NULL;
+    TEST_ASSERT_EQUAL_INT(0, mmapq_indexed_queue_create_poller(q, &p));
+    retouch_bad = 0; retouch_read = 0;
+    while (mmapq_indexed_poller_poll(p, retouch_check, NULL) == MMAPQ_POLL_ADVANCED) {}
+    mmapq_indexed_poller_close(p);
+    mmapq_indexed_queue_close(q);
+    mmapq_runtime_close(rt);
+    mmapq_runtime_destroy(rt);
+    TEST_ASSERT_GREATER_THAN_INT64_MESSAGE(10, calls, "the re-touch hardly ran: the test proves nothing");
+    TEST_ASSERT_EQUAL_INT64(MESSAGES, retouch_read);
+    TEST_ASSERT_EQUAL_INT(0, retouch_bad);
+}
+#endif
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -335,5 +434,9 @@ int main(void)
     RUN_TEST(test_async_ring_close_after_detached_runtime_close_no_uaf);
     RUN_TEST(test_async_ring_close_wedged_runtime_returns_after_deadline);
     RUN_TEST(test_async_ring_close_slow_runtime_completes_without_deadline);
+    RUN_TEST(test_retouch_after_timed_out_close_no_uaf);
+#ifdef MMAPQ_TEST_HOOKS
+    RUN_TEST(test_retouch_of_regions_in_use_keeps_every_byte);
+#endif
     return UNITY_END();
 }

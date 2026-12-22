@@ -1,4 +1,5 @@
 #include "internal/region.h"
+#include "internal/platform_internal.h"
 #include "internal/file_mapper.h"
 #include "internal/test_hooks.h"
 #include "internal/test_reach.h"
@@ -68,6 +69,7 @@ struct AsyncRegionImpl {
     int64_t   position;
     uintptr_t address;
     int64_t   requested_position;
+    uint64_t  mapped_ns;            /* when this mapping was made; runtime thread only */
 
     int       error_code;
     int64_t   error_position;   /* the position whose map failed (ERROR state) */
@@ -151,6 +153,7 @@ static const RegionStateOps *map_req_process(AsyncRegionImpl *impl)
         impl->position                 = impl->requested_position;
         impl->requested_position       = NULL_POSITION;
         impl->error_code               = 0;
+        impl->mapped_ns                = mmapq_monotonic_nanos();
         return &MAPPED_OPS;
     }
 
@@ -439,6 +442,21 @@ int mmapqi_region_async_process_request(Region *r)
     const RegionStateOps *next = s->process_request(impl);
     if (next != s) { set_state(impl, next); return 1; }
     return 0;
+}
+
+int mmapqi_region_async_retouch(Region *r, int64_t position, int64_t length,
+                                uint64_t now_ns, uint64_t min_age_ns)
+{
+    AsyncRegionImpl *impl = (AsyncRegionImpl *)r->base.impl;
+    int64_t start = position & ~(int64_t)(impl->region_size - 1);
+    if (get_state(impl) != &MAPPED_OPS || impl->position != start) return 0;
+    if (now_ns - impl->mapped_ns < min_age_ns) return 0;
+    int64_t to_end = start + impl->region_size - position;
+    /* The result is ignored: a page left read-only costs the producer the
+     * fault it would have taken anyway. */
+    (void)populate_write((void *)(impl->address + (uintptr_t)(position - start)),
+                         (size_t)(length < to_end ? length : to_end));
+    return 1;
 }
 
 void mmapqi_region_async_unmanage(Region *r)

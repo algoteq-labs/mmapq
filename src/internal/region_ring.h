@@ -44,6 +44,18 @@ static inline void region_ring_close(RegionRing *ring)
     ring->close(ring);
 }
 
+/* Keep the pages ahead of *frontier writable (region_ring.c, "Re-touch"). The
+ * window starts at *frontier rounded down to align and covers at least
+ * min_window bytes. Does nothing on a sync ring. The runtime thread reads
+ * *frontier until the ring has closed, so its owner may free it only if
+ * mmapqi_region_ring_close_detached returned 0. */
+void mmapqi_region_ring_set_retouch(RegionRing *ring, const _Atomic int64_t *frontier,
+                                    int64_t align, int64_t min_window);
+
+/* Close an async ring; no-op on a sync one. Returns 1 if the runtime thread
+ * may still be using the ring's mapping state (the close leaked it). */
+int  mmapqi_region_ring_close_detached(RegionRing *ring);
+
 /* ── Factory functions ───────────────────────────────────────────────────── */
 
 /* Forward declaration — MmapqRuntime defined in runtime.h */
