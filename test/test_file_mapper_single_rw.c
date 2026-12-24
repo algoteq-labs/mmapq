@@ -294,7 +294,11 @@ void test_rw_map_reports_unwritable_region(void)
     file_mapper_unmap(a, addr, 0, GROW_REGION);
 
     /* Reserved, and still unwritable (a disk error, say): the same mapper
-     * remembers. */
+     * remembers. A new mapper, because b was refused a reservation above and
+     * would check every region anyway. */
+    file_mapper_close(b); mmapqi_file_mapper_destroy(b);
+    TEST_ASSERT_EQUAL_INT(0, mmapqi_file_mapper_single_rw_create(
+        GROW_FILE, 16 * GROW_REGION, mmapqi_file_init_none, NULL, 0, &b));
     mmapq_test_hook_set_populate_write_errno(EFAULT);
     first = file_mapper_map(b, GROW_REGION, GROW_REGION);
     retry = file_mapper_map(b, GROW_REGION, GROW_REGION);

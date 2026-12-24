@@ -221,7 +221,7 @@ static int rw_reserve(SingleFileRwImpl *impl, int64_t position, int32_t length)
 {
 #ifdef MMAPQ_TEST_HOOKS
     if (mmapqi_wpe_reserve_enospc_take(impl->file_path, position)) return ENOSPC;
-    if (atomic_load(&rw_no_fallocate)) { impl->check_blocks = 1; return 0; }
+    if (atomic_load(&rw_no_fallocate)) errno = EOPNOTSUPP; else   /* as if the call failed */
 #endif
     if (fallocate(impl->fd, 0, (off_t)position, (off_t)length) == 0) return 0;
     int err = errno;

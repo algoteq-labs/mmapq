@@ -231,11 +231,11 @@ int mmapqi_fixed_size_region_open_ro(
     int fd = open(file_path, O_RDONLY | O_CLOEXEC);
     if (fd < 0) return mmapqi_fs_errno_rc(errno);   /* ENOENT stays MMAPQ_ENOENT */
 
-    /* Short file: answer without the lock. A creator ftruncates to the
-     * full size only while holding its LOCK_EX, so a short file is not
-     * being initialised yet (or is outside damage) and needs no wait —
-     * and polling readers must not queue LOCK_SH against a creator
-     * waiting for LOCK_EX (flock gives no fairness). */
+    /* Short file: answer without the lock. A creator gives the file its
+     * size only while holding its LOCK_EX, and empties it again if that
+     * fails, so a short file is not initialised (or is outside damage) and
+     * needs no wait: polling readers must not queue LOCK_SH against a
+     * creator waiting for LOCK_EX (flock gives no fairness). */
     struct stat st;
     if (fstat(fd, &st) != 0) { int err = errno; close(fd); return mmapqi_fs_errno_rc(err); }
     if (st.st_size < size)   { close(fd); return MMAPQ_ENOTREADY; }

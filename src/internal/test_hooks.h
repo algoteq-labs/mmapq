@@ -128,7 +128,7 @@ void mmapq_test_hook_set_rw_extend_pre(void (*fn)(const char *path, int64_t curr
 void mmapq_test_hook_set_populate_write_errno(int err);
 int  mmapq_test_hook_populate_write_failures(void);
 /* no_fallocate: while nonzero, the read-write mapper behaves as on a
- * filesystem without fallocate: it reserves nothing. */
+ * filesystem without fallocate: the call fails with EOPNOTSUPP. */
 void mmapq_test_hook_set_no_fallocate(int on);
 
 /* retouch_min_age_ns: how long ago a region must have been mapped before the
