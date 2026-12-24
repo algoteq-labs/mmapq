@@ -262,6 +262,49 @@ void test_rw_map_falls_back_without_populate_write(void)
     file_mapper_close(m); mmapqi_file_mapper_destroy(m);
     unlink(GROW_FILE);
 }
+
+/* What a full disk without fallocate does to a map: MADV_POPULATE_WRITE says
+ * EFAULT where a store would raise SIGBUS. The map must report it, not go on to
+ * the pre-touch. The failed map has extended the file, so the retry, and a
+ * mapper opened later, find it long enough: they must check it all the same.
+ * Without fallocate the later mapper knows only from the refused reservation. */
+void test_rw_map_reports_unwritable_region(void)
+{
+    unlink(GROW_FILE);
+    FileMapper *a = NULL, *b = NULL;
+    TEST_ASSERT_EQUAL_INT(0, mmapqi_file_mapper_single_rw_create(
+        GROW_FILE, 16 * GROW_REGION, mmapqi_file_init_none, NULL, 0, &a));
+    TEST_ASSERT_EQUAL_INT(0, mmapqi_file_mapper_single_rw_create(
+        GROW_FILE, 16 * GROW_REGION, mmapqi_file_init_none, NULL, 0, &b));
+    mmapq_test_hook_set_no_fallocate(1);
+    mmapq_test_hook_set_populate_write_errno(EFAULT);
+    uintptr_t first = file_mapper_map(a, 0, GROW_REGION);
+    uintptr_t retry = file_mapper_map(a, 0, GROW_REGION);
+    uintptr_t later = file_mapper_map(b, 0, GROW_REGION);
+    int failures = mmapq_test_hook_populate_write_failures();
+    mmapq_test_hook_set_populate_write_errno(0);         /* space again */
+    uintptr_t addr = file_mapper_map(a, 0, GROW_REGION);
+    mmapq_test_hook_set_no_fallocate(0);
+    TEST_ASSERT_TRUE_MESSAGE(first == FILE_MAPPER_IO_ERROR, "the map did not report the unwritable region");
+    TEST_ASSERT_TRUE_MESSAGE(retry == FILE_MAPPER_IO_ERROR, "the retry handed out the unwritable region");
+    TEST_ASSERT_TRUE_MESSAGE(later == FILE_MAPPER_IO_ERROR, "a later mapper handed out the unwritable region");
+    TEST_ASSERT_EQUAL_INT(3, failures);
+    TEST_ASSERT_TRUE_MESSAGE(file_mapper_is_address(addr), "the map did not recover");
+    ((volatile unsigned char *)addr)[GROW_REGION - 1] = GROW_SENTINEL;
+    file_mapper_unmap(a, addr, 0, GROW_REGION);
+
+    /* Reserved, and still unwritable (a disk error, say): the same mapper
+     * remembers. */
+    mmapq_test_hook_set_populate_write_errno(EFAULT);
+    first = file_mapper_map(b, GROW_REGION, GROW_REGION);
+    retry = file_mapper_map(b, GROW_REGION, GROW_REGION);
+    mmapq_test_hook_set_populate_write_errno(0);
+    TEST_ASSERT_TRUE(first == FILE_MAPPER_IO_ERROR);
+    TEST_ASSERT_TRUE(retry == FILE_MAPPER_IO_ERROR);
+    file_mapper_close(a); mmapqi_file_mapper_destroy(a);
+    file_mapper_close(b); mmapqi_file_mapper_destroy(b);
+    unlink(GROW_FILE);
+}
 #endif
 
 /* ── main ────────────────────────────────────────────────────────────────── */
@@ -278,6 +321,7 @@ int main(void)
 #ifdef MMAPQ_TEST_HOOKS
     RUN_TEST(test_rw_concurrent_growth_never_shrinks);
     RUN_TEST(test_rw_map_falls_back_without_populate_write);
+    RUN_TEST(test_rw_map_reports_unwritable_region);
 #endif
     return UNITY_END();
 }

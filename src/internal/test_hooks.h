@@ -127,6 +127,9 @@ void mmapq_test_hook_set_rw_extend_pre(void (*fn)(const char *path, int64_t curr
  * counts forced failures since the last set. */
 void mmapq_test_hook_set_populate_write_errno(int err);
 int  mmapq_test_hook_populate_write_failures(void);
+/* no_fallocate: while nonzero, the read-write mapper behaves as on a
+ * filesystem without fallocate: it reserves nothing. */
+void mmapq_test_hook_set_no_fallocate(int on);
 
 /* retouch_min_age_ns: how long ago a region must have been mapped before the
  * runtime thread re-touches it (region_ring.c); 0 = at once. Without it no

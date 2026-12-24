@@ -11,7 +11,9 @@ committed_ranges.c with the extracted helpers.)
 internal/header_reader.h so the call disappears into both pollers; its
 WRAP_UNWRAPPED fatal assert moved with it — header_reader.c 2→1,
 header_reader.h 0→1, total unchanged.)
-Last verified: 2026-12-22 (0.3.0 mapper re-touch — the map-time populate
+Last verified: 2026-12-24 (full disk without fallocate — the check in rw_map
+shifted the sites of file_mapper_single_rw.c; re-pinned, dispositions
+unchanged. Previously: 2026-12-22 (0.3.0 mapper re-touch — the map-time populate
 and re-touch code shifted sites in five files; re-pinned, count and
 dispositions unchanged. Previously: 2026-11-07 (APPEND-HOTPATH-01 — the corrupt-flag fold and
 cold-frontier-loop split in indexed_appender.c shifted the one site below
@@ -100,14 +102,16 @@ unchanged.)
 
 ### file_mapper_single_rw.c — 7 (all I)
 
-Lines 86, 288-289, 366-368, 380. Internal dispatch null checks. (CAND-59:
+Lines 87, 292-293, 382-384, 396. Internal dispatch null checks. (CAND-59:
 shifted by the no_create field and the rw_init/rw_map rework; CAND-41:
 shifted by the errno-classifying rw_fail, the block reservation
 rw_reserve and its test hook, sites unchanged; WPE-ASYNC-ARM-RACE-01:
 shifted by that hook's kind-and-position form, sites unchanged; 0.2.2
 grow-only extension: shifted by the extension's test hook and its lock,
 sites unchanged; 0.3.0 map-time populate: shifted by the populate helper
-and the one-pass branch in rw_map, sites unchanged.)
+and the one-pass branch in rw_map, sites unchanged; 0.3.0 full disk
+without fallocate: shifted by check_blocks, its hook and the error return,
+sites unchanged.)
 
 ### fixed_size_region.c — 3 (all I)
 

@@ -25,6 +25,7 @@ typedef struct {
     int              fd;               /* -1 when not open */
     int              no_create;        /* CAND-59: open existing only (never O_CREAT) */
     int64_t          length_cache;     /* cached file length to avoid stat() on hot path */
+    int              check_blocks;     /* the reservation cannot vouch for a region's blocks (rw_map) */
 } SingleFileRwImpl;
 
 /* ── Forward declarations ────────────────────────────────────────────────── */
@@ -163,6 +164,8 @@ void mmapq_test_hook_set_populate_write_errno(int err)
     atomic_store(&rw_populate_errno, err);
 }
 int mmapq_test_hook_populate_write_failures(void) { return atomic_load(&rw_populate_failures); }
+static atomic_int rw_no_fallocate;
+void mmapq_test_hook_set_no_fallocate(int on) { atomic_store(&rw_no_fallocate, on); }
 #endif
 static int rw_populate_write(void *addr, size_t length)
 {
@@ -212,16 +215,17 @@ int mmapqi_wpe_reserve_enospc_take(const char *file_path, int64_t position)
  * when the file was extended now, because a map that follows a failed
  * reservation finds the file already long enough; on a range that is
  * already allocated it changes nothing. Once per region map, never per
- * message. A filesystem without fallocate (EOPNOTSUPP) keeps the previous
- * behaviour. */
+ * message. A filesystem without fallocate (EOPNOTSUPP) reserves nothing:
+ * check_blocks then has rw_map find out by populating the region. */
 static int rw_reserve(SingleFileRwImpl *impl, int64_t position, int32_t length)
 {
 #ifdef MMAPQ_TEST_HOOKS
     if (mmapqi_wpe_reserve_enospc_take(impl->file_path, position)) return ENOSPC;
+    if (atomic_load(&rw_no_fallocate)) { impl->check_blocks = 1; return 0; }
 #endif
     if (fallocate(impl->fd, 0, (off_t)position, (off_t)length) == 0) return 0;
     int err = errno;
-    if (err == EOPNOTSUPP || err == ENOSYS) return 0;
+    if (err == EOPNOTSUPP || err == ENOSYS) { impl->check_blocks = 1; return 0; }
     return err != 0 ? err : EIO;
 }
 
@@ -324,9 +328,16 @@ static uintptr_t rw_map(FileMapper *self, int64_t position, int32_t length)
      * before the lock, so a mapper that loses the race to grow the file also
      * takes this path; preparing a page twice is harmless. A region found
      * already long enough keeps MAP_POPULATE alone: preparing those too made
-     * three writers on ext4 17 % slower (2026-12-21). On any failure, a kernel
-     * without the call included, fall through to the path below. */
-    if (extended_bytes >= (int32_t)sizeof(int64_t)) {
+     * three writers on ext4 17 % slower (2026-12-21).
+     *
+     * EFAULT means a store to the region would raise SIGBUS (a full disk that
+     * rw_reserve could not see), EHWPOISON that it would hit bad memory. The
+     * pre-touch below would die of it, so report it: MMAPQ_EIO. The file stays
+     * extended, so a retry, or another mapper, finds it long enough; with
+     * check_blocks set they prepare the region all the same, and get the error
+     * again or, once there is space, the region. On any other failure, a
+     * kernel without the call included, fall through to the path below. */
+    if (extended_bytes >= (int32_t)sizeof(int64_t) || impl->check_blocks) {
         void *prepared = mmap(NULL, (size_t)length,
                               PROT_READ | PROT_WRITE,
                               MAP_SHARED, impl->fd, (off_t)position);
@@ -335,7 +346,12 @@ static uintptr_t rw_map(FileMapper *self, int64_t position, int32_t length)
                 huge_pages_hint(prepared, (size_t)length);
                 return (uintptr_t)prepared;
             }
+            int perr = errno;
             munmap(prepared, (size_t)length);
+            if (perr == EFAULT || perr == EHWPOISON) {
+                impl->check_blocks = 1;
+                return rw_fail(EIO);
+            }
         }
     }
 
