@@ -1,5 +1,6 @@
 #include "internal/header_reader.h"
 #include "internal/header_codec.h"
+#include "internal/region_ring_accessor.h"
 #include "internal/mmap_assert.h"
 #include "internal/test_hooks.h"
 #include "mmap_platform.h"
@@ -236,4 +237,44 @@ int64_t mmapqi_header_search_last_index_checked(
 
         return low;  /* highest committed index */
     }
+}
+
+/* ── mmapqi_header_search_prepared ───────────────────────────────────────── */
+
+int64_t mmapqi_header_search_prepared(
+    RegionAccessor *ring_accessor, int64_t low,
+    StartIndexSupplier start_index_fn, void *start_index_ctx)
+{
+    /* The mapped regions from low's on, as indices [.., end). The ring holds
+     * each slot's region once, so this stops within ring_size steps. */
+    const int64_t region_entries = region_accessor_size(ring_accessor) / HEADER_SIZE;
+    int64_t end = low - low % region_entries;
+    while (end <= MMAPQI_MAX_INDEX &&
+           mmapqi_region_ring_accessor_peek(ring_accessor, header_position(end)) != NULL)
+        end += region_entries;
+    if (low >= end) return HEADER_NULL_INDEX;
+
+    /* low is committed; high is empty, or end. Double the distance, then halve. */
+    int64_t high = end;
+    int64_t step = 1;
+    int     doubling = 1;
+    while (high - low > 1) {
+        int64_t probe = low + step;
+        if (!doubling || probe >= high) {
+            doubling = 0;
+            probe = low + (high - low) / 2;
+        }
+        const uint8_t *p = mmapqi_region_ring_accessor_peek(ring_accessor, header_position(probe));
+        if (p == NULL) return HEADER_NULL_INDEX;          /* the runtime is shutting down */
+        if (atomic_load_explicit((const _Atomic uint64_t *)p, memory_order_acquire) != HEADER_NULL) {
+            low = probe;
+            step <<= 1;
+        } else {
+            /* read start_index after the slot, as the search above does */
+            if (probe < start_index_fn(start_index_ctx)) return HEADER_NULL_INDEX;
+            high = probe;
+            doubling = 0;
+        }
+    }
+    return high == end ? HEADER_NULL_INDEX : low;         /* full to the end: look further */
 }

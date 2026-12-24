@@ -376,12 +376,18 @@ static int move_to_last_header(MmapqIndexedAppender *a)
         }
     }
 
-    /* Fall back to jump-based search — the appender is far behind the head */
-    int64_t last_index = mmapqi_header_search_last_index(
-        a->current_index + 1,
-        appender_start_index_from_meta, a->queue_meta,
-        a->ro_header, &a->ro_buf,
-        a->queue_name);
+    /* More than MAX_LINEAR_ATTEMPTS_BEFORE_SEARCH behind. current_index is
+     * committed. Search the header regions already mapped for writing first; the
+     * read-only search maps on demand, waiting for the runtime thread. */
+    int64_t last_index = mmapqi_header_search_prepared(
+        a->header_acc, a->current_index, appender_start_index_from_meta, a->queue_meta);
+    if (last_index == HEADER_NULL_INDEX) {
+        last_index = mmapqi_header_search_last_index(
+            a->current_index + 1,
+            appender_start_index_from_meta, a->queue_meta,
+            a->ro_header, &a->ro_buf,
+            a->queue_name);
+    }
 
     if (last_index == HEADER_NULL_INDEX) {
         a->current_index++;

@@ -214,6 +214,30 @@ int64_t mmapqi_header_search_last_index(
     const char       *queue_name);
 
 /*
+ * mmapqi_header_search_prepared — the highest committed index, if it lies in
+ * the header regions this ring accessor already has mapped.
+ *
+ * For a writer that others have overtaken by a little. Its read-write ring
+ * holds the region it is in and, mapped ahead, the next one. The search above
+ * reads through a read-only accessor that maps on demand: in each new region
+ * it waited for the runtime thread, usually while that prepared a region for
+ * this writer or another (2-13 ms, 2026-12-25). This one only reads what is
+ * mapped (mmapqi_region_ring_accessor_peek): it never waits for a mapping and
+ * never creates or extends a file.
+ *
+ * low: an index known to be committed
+ *
+ * Returns HEADER_NULL_INDEX when it cannot tell, and the caller must use the
+ * search above: low or the end is not in a mapped region, or a slot read empty
+ * below start_index (an archived file, not the end).
+ */
+int64_t mmapqi_header_search_prepared(
+    RegionAccessor    *ring_accessor,
+    int64_t            low,
+    StartIndexSupplier start_index_fn,
+    void              *start_index_ctx);
+
+/*
  * mmapqi_header_read_checked — read a header without hiding mapping failures.
  *
  * header_accessor: accessor for the header file

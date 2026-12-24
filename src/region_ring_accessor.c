@@ -174,6 +174,15 @@ int mmapqi_region_ring_accessor_close_detached(RegionAccessor *acc)
     return mmapqi_region_ring_close_detached(((RingAccessorImpl *)acc->impl)->ring);
 }
 
+const uint8_t *mmapqi_region_ring_accessor_peek(RegionAccessor *acc, int64_t position)
+{
+    RingAccessorImpl *impl = (RingAccessorImpl *)acc->impl;
+    int64_t absolute_index = position >> impl->shift_for_region_size;
+    const uint8_t *region = region_peek(impl->ring->regions[absolute_index & impl->regions_length_mask],
+                                        absolute_index << impl->shift_for_region_size);
+    return region == NULL ? NULL : region + (position & impl->region_mask);
+}
+
 /* ── wrap_no_premap — random access, no premap ───────────────────────────── */
 
 static WrapResult ring_accessor_wrap_no_premap(RegionAccessor *self, int64_t position, Buffer *buffer)

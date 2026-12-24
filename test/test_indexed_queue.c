@@ -29,6 +29,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/stat.h>
+#include <stdatomic.h>
 #include <stdint.h>
 
 /* ── Test configuration ──────────────────────────────────────────────────── */
@@ -801,6 +802,103 @@ static void test_stale_appender_catch_up(void)
     mmapq_indexed_appender_close(a1);
     mmapq_indexed_appender_close(a2);
 }
+
+/* ── A writer that others overtook by a little ───────────────────────────── */
+#ifdef MMAPQ_TEST_HOOKS
+
+/* Regions the runtime thread was asked to map: header, read-only / any. */
+static atomic_int ro_header_maps, all_maps;
+static void count_maps(const char *prefix, int is_rw, int64_t position)
+{
+    (void)position;
+    atomic_fetch_add(&all_maps, 1);
+    if (!is_rw && prefix != NULL && strstr(prefix, "header") != NULL) atomic_fetch_add(&ro_header_maps, 1);
+}
+
+static void wait_header_mapped(RegionAccessor *acc, int64_t index)
+{
+    for (int i = 0; i < 5000 && mmapqi_region_ring_accessor_peek(acc, header_position(index)) == NULL; i++) usleep(1000);
+    TEST_ASSERT_NOT_NULL(mmapqi_region_ring_accessor_peek(acc, header_position(index)));
+}
+
+/* 1,000 behind, with the end in the next header region. The writer has that
+ * region mapped ahead for writing, and must find the end there: mapping it
+ * read-only as well waited for the runtime thread, 2-13 ms (2026-12-25). */
+static void test_writer_behind_crosses_region_without_read_only_map(void)
+{
+    const int64_t entries = REGION_SZ / HEADER_SIZE;
+    MmapqIndexedAppender *a1 = NULL, *a2 = NULL;
+    TEST_ASSERT_EQUAL_INT(0, mmapq_indexed_queue_create_appender(q, &a1));
+    TEST_ASSERT_EQUAL_INT(0, mmapq_indexed_queue_create_appender(q, &a2));
+    int64_t next = 0;
+    /* a2 keeps up until here, so it has not searched and mapped nothing read-only */
+    for (; next < entries - 500; next++) TEST_ASSERT_EQUAL_INT64(next, mmapq_indexed_appender_append(next % 50 == 0 ? a2 : a1, "x", 1));
+    TEST_ASSERT_EQUAL_INT64(next++, mmapq_indexed_appender_append(a2, "x", 1));
+    wait_header_mapped(mmapqi_appender_header_acc(a2), entries);
+    for (int i = 0; i < 1000; i++) TEST_ASSERT_EQUAL_INT64(next++, mmapq_indexed_appender_append(a1, "x", 1));
+
+    atomic_store(&ro_header_maps, 0);
+    mmapq_test_hook_set_async_map_process_pre(count_maps);
+    int64_t index = mmapq_indexed_appender_append(a2, "x", 1);
+    mmapq_test_hook_set_async_map_process_pre(NULL);
+    TEST_ASSERT_EQUAL_INT64(next++, index);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, atomic_load(&ro_header_maps), "the writer waited for a read-only header mapping");
+    TEST_ASSERT_EQUAL_INT64(next, mmapq_indexed_appender_append(a1, "x", 1));
+    mmapq_indexed_appender_close(a1);
+    mmapq_indexed_appender_close(a2);
+}
+
+static int64_t supplied_start_index(void *ctx) { return *(int64_t *)ctx; }
+
+/* The search in the mapped regions finds the end from any distance. It says
+ * "cannot tell" rather than guess: when the end is beyond them, and when a slot
+ * reads empty below start_index. It asks for no mapping either way, so it
+ * cannot create or extend a file. */
+static void test_search_prepared_finds_the_end_or_declines(void)
+{
+    const int64_t entries = REGION_SZ / HEADER_SIZE;
+    MmapqIndexedAppender *a1 = NULL, *a2 = NULL;
+    TEST_ASSERT_EQUAL_INT(0, mmapq_indexed_queue_create_appender(q, &a1));
+    TEST_ASSERT_EQUAL_INT(0, mmapq_indexed_queue_create_appender(q, &a2));
+    TEST_ASSERT_EQUAL_INT64(0, mmapq_indexed_appender_append(a2, "x", 1));
+    RegionAccessor *acc = mmapqi_appender_header_acc(a2);
+    wait_header_mapped(acc, entries);                     /* regions 0 and 1 */
+    TEST_ASSERT_NULL(mmapqi_region_ring_accessor_peek(acc, header_position(2 * entries)));
+
+    int64_t next = 1, start = 0, above = INT64_MAX;
+    mmapq_test_hook_set_async_map_process_pre(count_maps);
+    static const int64_t ends[] = { 1, 2, 3, 100, 1000, 4094, 4095, 4096, 4097, 5000, 8190, 8191 };
+    for (size_t e = 0; e < sizeof ends / sizeof ends[0]; e++) {
+        while (next < ends[e]) TEST_ASSERT_EQUAL_INT64(next++, mmapq_indexed_appender_append(a1, "x", 1));
+        usleep(20000);                                    /* a1's own map-ahead */
+        atomic_store(&all_maps, 0);
+        for (int64_t low = 0; low < next; low += low < next - 70 ? 61 : 1)
+            TEST_ASSERT_EQUAL_INT64(next - 1, mmapqi_header_search_prepared(acc, low, supplied_start_index, &start));
+        TEST_ASSERT_EQUAL_INT64(HEADER_NULL_INDEX, mmapqi_header_search_prepared(acc, 0, supplied_start_index, &above));
+        usleep(2000);
+        TEST_ASSERT_EQUAL_INT(0, atomic_load(&all_maps));
+    }
+
+    /* the mapped regions are full: the end is further on */
+    while (next < 2 * entries) TEST_ASSERT_EQUAL_INT64(next++, mmapq_indexed_appender_append(a1, "x", 1));
+    TEST_ASSERT_EQUAL_INT64(HEADER_NULL_INDEX, mmapqi_header_search_prepared(acc, 0, supplied_start_index, &start));
+    while (next < 5 * entries) TEST_ASSERT_EQUAL_INT64(next++, mmapq_indexed_appender_append(a1, "x", 1));
+    usleep(20000);
+    atomic_store(&all_maps, 0);
+    TEST_ASSERT_EQUAL_INT64(HEADER_NULL_INDEX, mmapqi_header_search_prepared(acc, 0, supplied_start_index, &start));
+    TEST_ASSERT_EQUAL_INT64(HEADER_NULL_INDEX, mmapqi_header_search_prepared(acc, 3 * entries, supplied_start_index, &start));
+    usleep(2000);
+    TEST_ASSERT_EQUAL_INT(0, atomic_load(&all_maps));
+
+    /* and the append then takes the read-only search */
+    atomic_store(&ro_header_maps, 0);
+    TEST_ASSERT_EQUAL_INT64(next, mmapq_indexed_appender_append(a2, "x", 1));
+    mmapq_test_hook_set_async_map_process_pre(NULL);
+    TEST_ASSERT_TRUE(atomic_load(&ro_header_maps) > 0);
+    mmapq_indexed_appender_close(a1);
+    mmapq_indexed_appender_close(a2);
+}
+#endif
 
 /* ── Uncommitted append + commit ─────────────────────────────────────────── */
 
@@ -4300,6 +4398,10 @@ int main(void)
 
     RUN_TEST(test_multiple_appenders_interleaved);
     RUN_TEST(test_stale_appender_catch_up);
+#ifdef MMAPQ_TEST_HOOKS
+    RUN_TEST(test_writer_behind_crosses_region_without_read_only_map);
+    RUN_TEST(test_search_prepared_finds_the_end_or_declines);
+#endif
     RUN_TEST(test_concurrent_appenders_small_region_commit);
     RUN_TEST(test_concurrent_appenders_small_region_commit_sync);
     RUN_TEST(test_large_message_sequence_crossing_regions);

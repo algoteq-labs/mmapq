@@ -88,6 +88,13 @@ static int sync_unmap(Region *self)
     return 1;
 }
 
+static const uint8_t *sync_peek(Region *self, int64_t position)
+{
+    SyncRegionImpl *impl = REGION_IMPL(self);
+    if (impl->current_position != position || impl->current_address == 0) return NULL;
+    return (const uint8_t *)impl->current_address;
+}
+
 /* ── wrap shared logic ───────────────────────────────────────────────────── */
 
 static WrapResult sync_do_wrap(RegionAccessor *self, int64_t position, Buffer *buffer)
@@ -236,6 +243,7 @@ int mmapqi_region_sync_create(
     /* Region vtable */
     r->map   = sync_map;
     r->unmap = sync_unmap;
+    r->peek  = sync_peek;
 
     *out = r;
     return 0;

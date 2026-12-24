@@ -120,7 +120,7 @@ moved by two added includes, sites unchanged.)
 
 ### header_reader.c — 1 (all I)
 
-Lines 83. Internal dispatch fatal check (WRAP_UNWRAPPED in mmapqi_header_read). (POLL-ARCH-01: line moved by the test-hook block above it, site unchanged. READ-PERM-EOS-01: moved by WRAP_IO_ERROR joining the "treat as unwritten" set, site unchanged — WRAP_IO_ERROR no longer reaches it.)
+Lines 84. Internal dispatch fatal check (WRAP_UNWRAPPED in mmapqi_header_read). (POLL-ARCH-01: line moved by the test-hook block above it, site unchanged. READ-PERM-EOS-01: moved by WRAP_IO_ERROR joining the "treat as unwritten" set, site unchanged — WRAP_IO_ERROR no longer reaches it. Moved by an added include, site unchanged.)
 
 ### header_reader.h — 1 (all I)
 
@@ -181,7 +181,7 @@ Internal dispatch NULL checks.
 
 ### region_async.c — 8 (all I)
 
-Lines 239, 335-336, 366, 411, 424, 439, 502. Internal dispatch null checks. (CAND-59: shifted by the map-process test hook; CAND-41: shifted by the error_position field and the IO-error branch, sites unchanged; 0.3.0 re-touch: shifted by the include, the mapped_ns field, retouch_pages and mmapqi_region_async_retouch, sites unchanged.)
+Lines 239, 335-336, 366, 411, 424, 448, 511. Internal dispatch null checks. (CAND-59: shifted by the map-process test hook; CAND-41: shifted by the error_position field and the IO-error branch, sites unchanged; 0.3.0 re-touch: shifted by the include, the mapped_ns field, retouch_pages and mmapqi_region_async_retouch, sites unchanged; shifted by async_peek, sites unchanged.)
 
 ### region_ring.c — 2 (all I)
 
@@ -192,16 +192,18 @@ shifted by the re-touch state and async_retouch, sites unchanged.)
 
 ### region_ring_accessor.c — 6 (all I)
 
-Lines 85-86, 158, 181-182, 207. Internal dispatch null checks. (CAND-59:
+Lines 85-86, 158, 190-191, 216. Internal dispatch null checks. (CAND-59:
 the floor-check setter's `acc` NULL check is new at :158 — `acc` is the
 accessor passed by the appender at create, not caller input; the wrap and
 close sites shifted below it. 0.3.0 re-touch: shifted by the two
-forwarding functions, sites unchanged.)
+forwarding functions, sites unchanged. Then by
+mmapqi_region_ring_accessor_peek, sites unchanged.)
 
 ### region_sync.c — 7 (all I)
 
-Lines 44, 79, 179-180, 186-187, 193. Internal dispatch null checks.
-(CAND-41: shifted by the IO-error branch in the wrap loop, sites unchanged.)
+Lines 44, 79, 186-187, 193-194, 200. Internal dispatch null checks.
+(CAND-41: shifted by the IO-error branch in the wrap loop, sites unchanged.
+Then by sync_peek, sites unchanged.)
 
 ### runtime.c — 1 (all I)
 

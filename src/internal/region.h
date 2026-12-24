@@ -47,6 +47,9 @@ typedef struct Region {
     /* Region-specific operations */
     int (*map)  (struct Region *self, int64_t position);
     int (*unmap)(struct Region *self);
+    /* The address of the region at position (aligned to region size) if it is
+     * mapped right now, else NULL. Never requests a mapping, never waits. */
+    const uint8_t *(*peek)(struct Region *self, int64_t position);
 } Region;
 
 /* ── Convenience wrappers ────────────────────────────────────────────────── */
@@ -59,6 +62,11 @@ static inline int region_map(Region *r, int64_t position)
 static inline int region_unmap(Region *r)
 {
     return r->unmap(r);
+}
+
+static inline const uint8_t *region_peek(Region *r, int64_t position)
+{
+    return r->peek(r, position);
 }
 
 static inline WrapResult region_wrap(Region *r, int64_t position, Buffer *buffer)

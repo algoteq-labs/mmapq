@@ -120,13 +120,13 @@ static const RegionStateOps *map_req_request_unmap(AsyncRegionImpl *impl)
 
 /* CAND-59 test hook — see internal/test_hooks.h. */
 #ifdef MMAPQ_TEST_HOOKS
-static void (*map_process_pre_hook)(const char *, int, int64_t);
+static void (*_Atomic map_process_pre_hook)(const char *, int, int64_t);  /* set while the runtime thread runs */
 void mmapq_test_hook_set_async_map_process_pre(void (*fn)(const char *, int, int64_t)) { map_process_pre_hook = fn; }
 #define MAP_PROCESS_PRE(impl) do { \
-    if (map_process_pre_hook != NULL) { \
-        int _rw = 0; \
+    void (*_hook)(const char *, int, int64_t) = map_process_pre_hook; \
+    if (_hook != NULL) { int _rw = 0; \
         const char *_pfx = mmapqi_rolled_prefix_and_mode((impl)->file_mapper, &_rw); \
-        map_process_pre_hook(_pfx, _rw, (impl)->requested_position); \
+        _hook(_pfx, _rw, (impl)->requested_position); \
     } \
 } while (0)
 #else
@@ -432,6 +432,15 @@ static int async_unmap(Region *self)
     return (s == &UNMAPPED_OPS || s == &UNMANAGED_OPS) ? 1 : 0;
 }
 
+/* The mapping stays valid until this thread, the region's user, requests
+ * another: the runtime thread only acts on requests. */
+static const uint8_t *async_peek(Region *self, int64_t position)
+{
+    AsyncRegionImpl *impl = (AsyncRegionImpl *)self->base.impl;
+    if (get_state(impl) != &MAPPED_OPS || impl->position != position) return NULL;
+    return (const uint8_t *)impl->address;
+}
+
 /* ── RegionMapper thread interface ───────────────────────────────────────── */
 
 int mmapqi_region_async_process_request(Region *r)
@@ -547,6 +556,7 @@ int mmapqi_region_async_create(
 
     r->map   = async_map;
     r->unmap = async_unmap;
+    r->peek  = async_peek;
 
     *out = r;
     return 0;

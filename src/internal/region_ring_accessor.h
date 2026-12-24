@@ -86,6 +86,16 @@ void mmapqi_region_ring_accessor_destroy(RegionAccessor *acc);
 void mmapqi_region_ring_accessor_set_floor_check(
     RegionAccessor *acc, int (*fn)(void *ctx, int64_t position), void *ctx);
 
+/**
+ * The address of position in a region the ring already has mapped, else NULL.
+ *
+ * Unlike the wraps it never requests a mapping, so it never waits, never
+ * creates or extends a file, and leaves the accessor's current region and its
+ * map-ahead as they are. The address is valid until the next wrap. It does not
+ * run the floor check: a slot that reads empty may lie below start_index.
+ */
+const uint8_t *mmapqi_region_ring_accessor_peek(RegionAccessor *acc, int64_t position);
+
 /* ── Default configuration ───────────────────────────────────────────────── */
 #define REGION_RING_ACCESSOR_DEFAULT_PREMAP_RATIO   0.5
 #define REGION_RING_ACCESSOR_DEFAULT_REGIONS_AHEAD  1

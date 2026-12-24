@@ -12,11 +12,14 @@
 #include "internal/batch_payload_iterator_internal.h"
 #include "internal/uncommitted_batch_iterator.h"
 #include "internal/test_reach.h"
+#include "internal/test_hooks.h"
+#include "internal/region_ring_accessor.h"
 #include "wrap_fault_oneshot.h"
 #include <stdio.h>
 #include <time.h>
 
 #include <fcntl.h>
+#include <stdatomic.h>
 #include <unistd.h>
 #include <string.h>
 #include <stdio.h>
@@ -981,6 +984,52 @@ static void test_batch_stale_appender_catch_up(void)
     mmapq_indexed_batch_appender_close(a1);
     mmapq_indexed_batch_appender_close(a2);
 }
+
+/* ── A writer that others overtook by a little ───────────────────────────── */
+#ifdef MMAPQ_TEST_HOOKS
+
+/* Regions the runtime thread was asked to map: header, read-only / any. */
+static atomic_int ro_header_maps, all_maps;
+static void count_maps(const char *prefix, int is_rw, int64_t position)
+{
+    (void)position;
+    atomic_fetch_add(&all_maps, 1);
+    if (!is_rw && prefix != NULL && strstr(prefix, "header") != NULL) atomic_fetch_add(&ro_header_maps, 1);
+}
+
+static void wait_header_mapped(RegionAccessor *acc, int64_t index)
+{
+    for (int i = 0; i < 5000 && mmapqi_region_ring_accessor_peek(acc, header_position(index)) == NULL; i++) usleep(1000);
+    TEST_ASSERT_NOT_NULL(mmapqi_region_ring_accessor_peek(acc, header_position(index)));
+}
+
+/* 1,000 behind, with the end in the next header region. The writer has that
+ * region mapped ahead for writing, and must find the end there: mapping it
+ * read-only as well waited for the runtime thread, 2-13 ms (2026-12-25). */
+static void test_batch_writer_behind_crosses_region_without_read_only_map(void)
+{
+    const int64_t entries = REGION_SZ / HEADER_SIZE;
+    MmapqIndexedBatchAppender *a1 = NULL, *a2 = NULL;
+    TEST_ASSERT_EQUAL_INT(0, mmapq_indexed_batch_queue_create_appender(q, &a1));
+    TEST_ASSERT_EQUAL_INT(0, mmapq_indexed_batch_queue_create_appender(q, &a2));
+    int64_t next = 0;
+    /* a2 keeps up until here, so it has not searched and mapped nothing read-only */
+    for (; next < entries - 500; next++) TEST_ASSERT_EQUAL_INT64(next, mmapq_indexed_batch_appender_append_and_commit(next % 50 == 0 ? a2 : a1, "x", 1));
+    TEST_ASSERT_EQUAL_INT64(next++, mmapq_indexed_batch_appender_append_and_commit(a2, "x", 1));
+    wait_header_mapped(mmapqi_batch_appender_header_acc(a2), entries);
+    for (int i = 0; i < 1000; i++) TEST_ASSERT_EQUAL_INT64(next++, mmapq_indexed_batch_appender_append_and_commit(a1, "x", 1));
+
+    atomic_store(&ro_header_maps, 0);
+    mmapq_test_hook_set_async_map_process_pre(count_maps);
+    int64_t index = mmapq_indexed_batch_appender_append_and_commit(a2, "x", 1);
+    mmapq_test_hook_set_async_map_process_pre(NULL);
+    TEST_ASSERT_EQUAL_INT64(next++, index);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, atomic_load(&ro_header_maps), "the writer waited for a read-only header mapping");
+    TEST_ASSERT_EQUAL_INT64(next, mmapq_indexed_batch_appender_append_and_commit(a1, "x", 1));
+    mmapq_indexed_batch_appender_close(a1);
+    mmapq_indexed_batch_appender_close(a2);
+}
+#endif
 
 static void test_batch_appender_id_255_succeeds(void)
 {
@@ -3654,6 +3703,9 @@ int main(void)
     RUN_TEST(test_batch_recovery_refuses_long_truncated_scan);
     RUN_TEST(test_batch_recovery_clean_tree_unaffected);
     RUN_TEST(test_batch_stale_appender_catch_up);
+#ifdef MMAPQ_TEST_HOOKS
+    RUN_TEST(test_batch_writer_behind_crosses_region_without_read_only_map);
+#endif
     RUN_TEST(test_batch_appender_id_255_succeeds);
     RUN_TEST(test_batch_poller_rejects_absurd_index);
     RUN_TEST(test_batch_reader_rejects_absurd_index);
