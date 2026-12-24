@@ -114,6 +114,24 @@ static int fixed_region_build(const char *file_path, int32_t size, int fd,
 
 /* ── Factory ─────────────────────────────────────────────────────────────── */
 
+/* Give a new, empty file its size and its blocks by writing zeros. ftruncate
+ * alone leaves it sparse, and on a full disk the first store through the
+ * mapping would raise SIGBUS. Written, not fallocated: these files are a few
+ * bytes long, and write works on every filesystem. Returns 0, or -1 with errno
+ * set. */
+static int fixed_write_zeros(int fd, int32_t size)
+{
+    static const char zeros[4096];
+    for (int32_t done = 0; done < size; ) {
+        size_t  want = (size_t)(size - done) < sizeof(zeros) ? (size_t)(size - done) : sizeof(zeros);
+        ssize_t n = pwrite(fd, zeros, want, done);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) { if (n == 0) errno = ENOSPC; return -1; }
+        done += (int32_t)n;
+    }
+    return 0;
+}
+
 int mmapqi_fixed_size_region_create(
     const char      *file_path,
     int32_t          size,
@@ -154,8 +172,12 @@ int mmapqi_fixed_size_region_create(
             return mmapqi_fs_errno_rc(err);
         }
         if (st.st_size == 0) {
-            if (initialiser(fd, (size_t)size, initialiser_ctx) != 0) {
+            if (fixed_write_zeros(fd, size) != 0 ||
+                initialiser(fd, (size_t)size, initialiser_ctx) != 0) {
                 int err = errno;
+                /* Empty again, still under the lock: at its full size the next
+                 * open would take the file for initialised. */
+                if (ftruncate(fd, 0) != 0) { /* nothing more to do: report err */ }
                 close(fd);
                 return mmapqi_fs_errno_rc(err);
             }

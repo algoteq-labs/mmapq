@@ -161,8 +161,8 @@ int mmapqi_queue_meta_open_rw(
     meta_file_path(directory, queue_name, path, sizeof(path));
 
     /* Size guard, parity with the RO open. A 1–63 byte meta cannot come
-     * from a crashed create — the creator ftruncates to the full encoded
-     * length under the flock before writing anything, so a crash leaves
+     * from a crashed create — the creator writes the full encoded length
+     * in one call under the flock, before any field, so a crash leaves
      * 0 or 64 bytes — it is outside damage. ENOTREADY (not ECORRUPT) for
      * parity with the RO path's exists-but-incomplete semantics; the
      * remedy is recreating the queue either way.
