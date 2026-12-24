@@ -138,7 +138,10 @@ static int header_found_checked(
  *
  * Algorithm:
  *   1. Verify from_index exists (handles empty queue and archive holes).
- *   2. Exponential probe forward to find upper bound.
+ *   2. Exponential probe forward to find upper bound: the distance from low
+ *      doubles, not the index. Callers often start near the end (an appender
+ *      that others have overtaken), and doubling the index would probe as far
+ *      past the end as the queue is long, mapping a region at most probes.
  *   3. Binary search in [low, high] to narrow to last committed index.
  *   4. On NULL in either phase: check if start_index advanced past
  *      the probe point (archive hole) — if so, restart.
@@ -175,10 +178,8 @@ int64_t mmapqi_header_search_last_index_checked(
         }
 
         /* ── exponential probe forward ──────────────────────────────────── */
-        int64_t high = low + 1;
-        if (high < low + 1) high = low + 1;  /* overflow guard */
-        /* Start at max(low+1, low<<1) */
-        if (low > 0 && (low << 1) > high) high = low << 1;
+        int64_t step = 1;
+        int64_t high = low + step;
 
         int hole_detected = 0;
 
@@ -195,12 +196,8 @@ int64_t mmapqi_header_search_last_index_checked(
             }
             if (header_found_checked(header_accessor, buf, high, queue_name, error)) {
                 low = high;
-                /* Guard against overflow */
-                if (high > (INT64_MAX >> 1)) {
-                    high = INT64_MAX;
-                } else {
-                    high <<= 1;
-                }
+                step <<= 1;             /* step <= 2 * MMAPQI_MAX_INDEX: no overflow */
+                high = low + step;
             } else {
                 if (error != NULL && *error != 0) return HEADER_NULL_INDEX;
                 /* NULL at high — archive hole? */

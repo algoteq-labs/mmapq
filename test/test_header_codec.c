@@ -1,6 +1,7 @@
 #include "unity.h"
 #include "internal/header_codec.h"
 #include "internal/header_reader.h"
+#include <stdatomic.h>
 #include "internal/region_ring_accessor.h"
 #include "mmap_platform.h"
 
@@ -205,6 +206,44 @@ void test_retouch_window_4_16_64_kb_pages(void)
     }
 }
 
+/* ── Last-index search ───────────────────────────────────────────────────── */
+
+/* A header file with entries 0..fake_last that records the furthest index read. */
+static int64_t fake_last, fake_furthest;
+static WrapResult fake_header_wrap(RegionAccessor *self, int64_t position, Buffer *buffer)
+{
+    (void)self;
+    static _Atomic uint64_t entry;
+    int64_t index = header_index(position);
+    if (index > fake_furthest) fake_furthest = index;
+    atomic_store(&entry, index <= fake_last ? 1u : 0u);
+    buffer->data = (uint8_t *)&entry;
+    buffer->capacity = 8;
+    return WRAP_SUCCESS;
+}
+static int64_t fake_start_index(void *ctx) { (void)ctx; return 0; }
+
+/* An appender 1,000 messages behind at index 10,000,000 searched up to index
+ * 20,000,000, mapping regions all the way: about 0.1 ms for one append, over
+ * 1 ms at P99. The search must stay near the end it looks for. */
+void test_last_index_search_stays_near_the_end(void)
+{
+    RegionAccessor acc = { .wrap = fake_header_wrap, .wrap_no_premap = fake_header_wrap };
+    static const int64_t from[]   = { 0, 1, 7, 10000000 };
+    static const int64_t behind[] = { 0, 1, 2, 3, 100, 1000, 65536, 3000001 };
+    for (size_t f = 0; f < sizeof from / sizeof from[0]; f++) {
+        for (size_t b = 0; b < sizeof behind / sizeof behind[0]; b++) {
+            Buffer buf = {0};
+            fake_last = from[f] + behind[b];
+            fake_furthest = -1;
+            TEST_ASSERT_EQUAL_INT64(fake_last,
+                mmapqi_header_search_last_index(from[f], fake_start_index, NULL, &acc, &buf, "q"));
+            TEST_ASSERT_TRUE_MESSAGE(fake_furthest <= fake_last + 2 * behind[b] + 2,
+                                     "the search went far past the end");
+        }
+    }
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -237,5 +276,6 @@ int main(void)
 
     RUN_TEST(test_initial_payload_position);
 
+    RUN_TEST(test_last_index_search_stays_near_the_end);
     return UNITY_END();
 }
