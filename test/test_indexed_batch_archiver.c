@@ -24,6 +24,7 @@
 #include <stdatomic.h>
 #include <sched.h>
 #include <signal.h>
+#include <sys/resource.h>
 #include <sys/wait.h>
 
 static const char    *DIR      = "/tmp";
@@ -239,6 +240,44 @@ void test_batch_archiver_archivable_files_none_at_start_zero(void)
     char *paths[64];
     int n = mmapq_indexed_batch_archiver_archivable_files(arch, paths, 64);
     TEST_ASSERT_EQUAL_INT(0, n);
+    mmapq_indexed_batch_archiver_close(arch);
+}
+
+/* An appender that could not be created on a full disk leaves an empty meta
+ * file. The listing must not try to create it again: that failed as well, so
+ * the archiver could not free the space. The file size limit stands in for the
+ * full disk. */
+void test_batch_archiver_lists_past_an_appender_never_created(void)
+{
+    MmapqIndexedBatchAppender *a = create_archivable_batch_appender();
+    for (int i = 0; i < 4; i++)
+        TEST_ASSERT_EQUAL_INT64(i, mmapq_indexed_batch_appender_append_and_commit(a, "x", 1));
+    mmapq_indexed_batch_appender_close(a);
+    char meta[512];
+    snprintf(meta, sizeof meta, "%s/%s/appender_meta_7", DIR, QUEUE);
+    int fd = open(meta, O_CREAT | O_EXCL | O_RDWR, 0644);
+    TEST_ASSERT_TRUE(fd >= 0);
+    close(fd);
+
+    MmapqIndexedBatchArchiver *arch = NULL;
+    TEST_ASSERT_EQUAL_INT(0, mmapq_indexed_batch_archiver_create(DIR, QUEUE, 4, rt, &arch));
+    TEST_ASSERT_EQUAL_INT(0, mmapq_indexed_batch_archiver_archive_up_to_index(arch, 3));
+    struct rlimit old, none;
+    TEST_ASSERT_EQUAL_INT(0, getrlimit(RLIMIT_FSIZE, &old));
+    none = old;
+    none.rlim_cur = 0;
+    void (*prev)(int) = signal(SIGXFSZ, SIG_IGN);
+    char *paths[64];
+    int limited = setrlimit(RLIMIT_FSIZE, &none);
+    int n = mmapq_indexed_batch_archiver_archivable_files(arch, paths, 64);
+    int restored = setrlimit(RLIMIT_FSIZE, &old);
+    signal(SIGXFSZ, prev);
+    TEST_ASSERT_EQUAL_INT(0, limited);
+    TEST_ASSERT_EQUAL_INT(0, restored);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, n, "the listing failed on the empty meta file");
+    struct stat st;
+    TEST_ASSERT_EQUAL_INT(0, stat(meta, &st));
+    TEST_ASSERT_EQUAL_INT64(0, (int64_t)st.st_size);
     mmapq_indexed_batch_archiver_close(arch);
 }
 
@@ -1974,6 +2013,7 @@ int main(void)
     RUN_TEST(test_batch_archiver_poller_returns_archived_below_start);
     RUN_TEST(test_batch_archiver_start_offset_advances_after_archive);
     RUN_TEST(test_batch_archiver_archivable_files_none_at_start_zero);
+    RUN_TEST(test_batch_archiver_lists_past_an_appender_never_created);
     RUN_TEST(test_batch_archiver_backward_unarchive);
     RUN_TEST(test_batch_archiver_noop_when_index_equals_start);
     RUN_TEST(test_batch_archive_up_to_index_rejects_non_archivable);

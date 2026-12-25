@@ -75,8 +75,14 @@ int mmapqi_queue_files_get_appender_ids(
         if (strncmp(p, "appender_meta_", 14) != 0) continue;
         p += 14;
         int64_t id;
-        if (scan_decimal(&p, UINT8_MAX, &id) && !*p)
-            ids[count++] = (uint8_t)id;
+        if (!scan_decimal(&p, UINT8_MAX, &id) || *p) continue;
+        /* Empty: not created yet, or its creation failed (a full disk). No
+         * appender has written through it. Opening it would try to create it
+         * again, and on a disk that is still full that stopped the listing
+         * that could free the space. */
+        struct stat st;
+        if (fstatat(dirfd(d), entry->d_name, &st, 0) == 0 && st.st_size == 0) continue;
+        ids[count++] = (uint8_t)id;
     }
     if (closedir(d) != 0) return MMAPQ_EIO;
     return count;

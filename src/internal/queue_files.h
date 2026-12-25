@@ -22,7 +22,10 @@ int mmapqi_queue_file_exists(const char *path);
 
 /**
  * Scan the queue directory for `appender_meta_N` files and populate
- * @p ids with the found appender IDs (0–255).
+ * @p ids with the found appender IDs (0–255). An empty file is left out: that
+ * appender was never created. If one is created during the scan and missed,
+ * the archiver only lists fewer files, because it lists no files of a lane that
+ * is not here.
  *
  * directory: queue root directory
  * queue_name: queue name
