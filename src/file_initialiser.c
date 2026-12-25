@@ -7,9 +7,10 @@
 /**
  * mmapqi_file_init_zeros — initialise file to the given size, all bytes zero.
  *
- * Uses ftruncate(). The OS guarantees zero-filled pages on first access.
- * This is the correct approach for shared memory files — no need to
- * manually write zeros, the kernel handles it on page fault.
+ * Uses ftruncate(), which sets the length and allocates nothing: on a full
+ * disk the first store to such a page raises SIGBUS. That is why
+ * mmapqi_fixed_size_region_create writes the zeros itself before it calls an
+ * initialiser.
  *
  * Returns 0 on success, -1 on failure (errno set by ftruncate).
  */

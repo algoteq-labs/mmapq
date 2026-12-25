@@ -11,7 +11,9 @@ committed_ranges.c with the extracted helpers.)
 internal/header_reader.h so the call disappears into both pollers; its
 WRAP_UNWRAPPED fatal assert moved with it — header_reader.c 2→1,
 header_reader.h 0→1, total unchanged.)
-Last verified: 2026-12-24 (full disk without fallocate — the check in rw_map
+Last verified: 2026-12-25 (last-index search in the mapped header regions —
+the peek functions shifted sites in four files; re-pinned, count and
+dispositions unchanged. Previously: 2026-12-24 (full disk without fallocate — the check in rw_map
 shifted the sites of file_mapper_single_rw.c; re-pinned, dispositions
 unchanged. Previously: 2026-12-22 (0.3.0 mapper re-touch — the map-time populate
 and re-touch code shifted sites in five files; re-pinned, count and

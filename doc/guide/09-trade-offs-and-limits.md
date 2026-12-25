@@ -79,6 +79,9 @@ replay-based testing and debugging.
   cache (some FUSE and sandbox filesystems). mmapq writes through
   `MAP_SHARED` mappings; where they are not supported, a typical symptom
   is `MMAPQ_EIO` (Rust `Eio`, Python `MmapqError`) on the first write.
+  Even with such mappings, a filesystem without `fallocate` can lose
+  messages without an error when it is full (see
+  [error codes](../reference/error-codes.md)).
   CI tests on ext4.
 
 What you give up relative to the alternatives is scope. What you gain is a

@@ -33,8 +33,8 @@ typedef int (*FileInitialiser)(int fd, size_t size, void *ctx);
 /**
  * mmapqi_file_init_zeros — initialise file to the given size, all bytes zero.
  *
- * Uses ftruncate — the simplest and most efficient approach on Linux.
- * The OS guarantees zero-filled pages on first access.
+ * Uses ftruncate, which allocates no blocks. A caller that maps the file must
+ * reserve or write them first (see mmapqi_fixed_size_region_create).
  */
 int mmapqi_file_init_zeros(int fd, size_t size, void *ctx);
 

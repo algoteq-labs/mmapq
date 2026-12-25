@@ -55,10 +55,14 @@ Notes:
   A full filesystem is detected because the appender reserves a region's
   disk blocks (`fallocate`) before it writes to them. On a filesystem
   without `fallocate`, it has the kernel prepare every page of the region
-  instead, which needs Linux 5.14. On an older kernel there, or on a
-  copy-on-write filesystem that allocates again on overwrite, running out
-  of space can still end the process with `SIGBUS` on a write to the
-  mapping.
+  instead, which needs Linux 5.14 and a filesystem that allocates a block
+  when its page is first written to, as ext2 does under the ext4 driver. A
+  filesystem that allocates only when it writes the page out cannot report
+  a full disk this way: the calls succeed and the messages can be lost
+  without an error. A FUSE filesystem without `fallocate` did this in a
+  test. Without `fallocate` on an older kernel, or on a copy-on-write
+  filesystem that allocates again on overwrite, running out of space can
+  still end the process with `SIGBUS` on a write to the mapping.
 - On the read side, a header or payload file that exists but cannot be
   opened or mapped (permission denied, a symlink loop, a path component
   that is not a directory) is `MMAPQ_EIO` at once: `POLL_ERROR` for a
