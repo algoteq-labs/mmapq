@@ -424,6 +424,26 @@ void test_archiver_lists_past_an_appender_never_created(void)
     mmapq_indexed_archiver_close(arch);
 }
 
+/* The read-only open changes nothing: an empty meta file stays empty, so the
+ * appender can still be created. It used to be filled with zeros, and then
+ * every later open reported it corrupt. */
+void test_appender_meta_read_only_open_changes_nothing(void)
+{
+    mmapq_indexed_appender_close(create_archivable_appender());
+    char meta[512];
+    snprintf(meta, sizeof meta, "%s/%s/appender_meta_7", DIR, QUEUE);
+    AppenderMeta *m = NULL;
+    TEST_ASSERT_EQUAL_INT(MMAPQ_ENOENT, mmapqi_appender_meta_open_ro(DIR, QUEUE, 7, &m));
+    int fd = open(meta, O_CREAT | O_EXCL | O_RDWR, 0644);
+    TEST_ASSERT_TRUE(fd >= 0);
+    close(fd);
+    TEST_ASSERT_EQUAL_INT(MMAPQ_ENOTREADY, mmapqi_appender_meta_open_ro(DIR, QUEUE, 7, &m));
+    TEST_ASSERT_NULL(m);
+    TEST_ASSERT_EQUAL_INT(0, mmapqi_appender_meta_open_rw(DIR, QUEUE, 7, &m));
+    TEST_ASSERT_EQUAL_INT64(INITIAL_PAYLOAD_POSITION, appender_meta_start_offset(m));
+    mmapqi_appender_meta_close(m);
+}
+
 void test_archiver_backward_unarchive(void)
 {
     MmapqIndexedAppender *a = create_archivable_appender();
@@ -3599,6 +3619,7 @@ int main(void)
     RUN_TEST(test_archiver_start_offset_advances_after_archive);
     RUN_TEST(test_archiver_archivable_files_none_at_start_zero);
     RUN_TEST(test_archiver_lists_past_an_appender_never_created);
+    RUN_TEST(test_appender_meta_read_only_open_changes_nothing);
     RUN_TEST(test_archiver_backward_unarchive);
     RUN_TEST(test_archiver_noop_when_index_equals_start);
     RUN_TEST(test_archivable_roundtrip);

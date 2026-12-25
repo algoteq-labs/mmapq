@@ -305,6 +305,12 @@ void test_rw_map_reports_unwritable_region(void)
     mmapq_test_hook_set_populate_write_errno(0);
     TEST_ASSERT_TRUE(first == FILE_MAPPER_IO_ERROR);
     TEST_ASSERT_TRUE(retry == FILE_MAPPER_IO_ERROR);
+
+    /* A page with a memory error is no more writable. */
+    mmapq_test_hook_set_populate_write_errno(EHWPOISON);
+    first = file_mapper_map(a, 2 * GROW_REGION, GROW_REGION);
+    mmapq_test_hook_set_populate_write_errno(0);
+    TEST_ASSERT_TRUE_MESSAGE(first == FILE_MAPPER_IO_ERROR, "the map did not report the memory error");
     file_mapper_close(a); mmapqi_file_mapper_destroy(a);
     file_mapper_close(b); mmapqi_file_mapper_destroy(b);
     unlink(GROW_FILE);

@@ -298,7 +298,10 @@ int mmapqi_appender_meta_open_rw(
 /**
  * mmapqi_appender_meta_open_ro — open the appender meta file for reading.
  *
+ * Maps the file read-only and never creates or changes it. Only the tests use
+ * this: the archiver updates what it opens.
  * Returns 0 on success, MMAPQ_ENOENT if the file does not exist,
+ * MMAPQ_ENOTREADY if it is shorter than a meta file (not created yet),
  * MMAPQ_EINVAL for NULL args, MMAPQ_ENOMEM for allocation failures,
  * MMAPQ_ECORRUPT if the on-disk start_offset is outside
  * [INITIAL_PAYLOAD_POSITION, 2^56] (CAND-32).

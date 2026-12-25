@@ -8,7 +8,6 @@
 #include <string.h>
 #include <stdio.h>
 #include <unistd.h>
-#include <sys/stat.h>
 
 /* ── File path helper ────────────────────────────────────────────────────── */
 
@@ -48,30 +47,9 @@ static int appender_meta_file_init(int fd, size_t size, void *ctx)
 
 /* ── Internal open helper ────────────────────────────────────────────────── */
 
-static int appender_meta_open_internal(
-    const char      *directory,
-    const char      *queue_name,
-    uint8_t          appender_id,
-    FileInitialiser  initialiser,
-    void            *initialiser_ctx,
-    AppenderMeta   **out)
+/* Takes ownership of region: on failure it is destroyed. */
+static int appender_meta_from_region(RegionAccessor *region, uint8_t appender_id, AppenderMeta **out)
 {
-    if (out == NULL) return MMAPQ_EINVAL;
-    *out = NULL;
-
-    char path[4096];
-    appender_meta_file_path(directory, queue_name, appender_id, path, sizeof(path));
-
-    RegionAccessor *region = NULL;
-    int fsrerr = mmapqi_fixed_size_region_create(
-        path,
-        APPENDER_META_ENCODED_LENGTH,
-        initialiser,
-        initialiser_ctx,
-        &region);
-
-    if (fsrerr != 0) return fsrerr;
-
     Buffer buf = {0};
     WrapResult r = region_accessor_wrap(region, 0, &buf);
     if (r != WRAP_SUCCESS) {
@@ -118,10 +96,13 @@ int mmapqi_appender_meta_open_rw(
     if (queue_name == NULL) return MMAPQ_EINVAL;
 
     AppenderMetaInitCtx ctx = { .appender_id = appender_id };
+    char path[4096];
+    appender_meta_file_path(directory, queue_name, appender_id, path, sizeof(path));
 
-    return appender_meta_open_internal(
-        directory, queue_name, appender_id,
-        appender_meta_file_init, &ctx, out);
+    RegionAccessor *region = NULL;
+    int rc = mmapqi_fixed_size_region_create(
+        path, APPENDER_META_ENCODED_LENGTH, appender_meta_file_init, &ctx, &region);
+    return rc != 0 ? rc : appender_meta_from_region(region, appender_id, out);
 }
 
 /* ── mmapqi_appender_meta_open_ro ───────────────────────────────────────────────── */
@@ -140,12 +121,9 @@ int mmapqi_appender_meta_open_ro(
     char path[4096];
     appender_meta_file_path(directory, queue_name, appender_id, path, sizeof(path));
 
-    struct stat st;
-    if (stat(path, &st) != 0) return MMAPQ_ENOENT;
-
-    return appender_meta_open_internal(
-        directory, queue_name, appender_id,
-        mmapqi_file_init_none, NULL, out);
+    RegionAccessor *region = NULL;
+    int rc = mmapqi_fixed_size_region_open_ro(path, APPENDER_META_ENCODED_LENGTH, &region);
+    return rc != 0 ? rc : appender_meta_from_region(region, appender_id, out);
 }
 
 /* ── mmapqi_appender_meta_close ─────────────────────────────────────────────────── */

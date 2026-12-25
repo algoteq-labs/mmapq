@@ -4,6 +4,8 @@
 #include "mmap_platform.h"
 
 #include <errno.h>
+#include <signal.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -52,10 +54,40 @@ void test_failed_initialisation_is_repeated(void)
     mmapqi_fixed_size_region_destroy(region);
 }
 
+static int counted_calls;
+static int init_counts(int fd, size_t size, void *ctx) { (void)fd; (void)size; (void)ctx; counted_calls++; return 0; }
+
+/* The disk fills up while the zeros are written: an error, no initialiser, and
+ * an empty file again. A file size limit in the middle of the file stands in
+ * for the full disk. */
+void test_failed_zero_write_is_reported(void)
+{
+    RegionAccessor *region = NULL;
+    struct rlimit old, half;
+    TEST_ASSERT_EQUAL_INT(0, getrlimit(RLIMIT_FSIZE, &old));
+    half = old;
+    half.rlim_cur = SIZE / 2;
+    void (*prev)(int) = signal(SIGXFSZ, SIG_IGN);
+    counted_calls = 0;
+    int limited = setrlimit(RLIMIT_FSIZE, &half);
+    int rc = mmapqi_fixed_size_region_create(FILE_PATH, SIZE, init_counts, NULL, &region);
+    int restored = setrlimit(RLIMIT_FSIZE, &old);
+    signal(SIGXFSZ, prev);
+    TEST_ASSERT_EQUAL_INT(0, limited);
+    TEST_ASSERT_EQUAL_INT(0, restored);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(MMAPQ_EIO, rc, "the failed write was not reported");
+    TEST_ASSERT_NULL(region);
+    TEST_ASSERT_EQUAL_INT(0, counted_calls);
+    struct stat st;
+    TEST_ASSERT_EQUAL_INT(0, stat(FILE_PATH, &st));
+    TEST_ASSERT_EQUAL_INT64(0, (int64_t)st.st_size);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
     RUN_TEST(test_new_file_has_its_blocks);
     RUN_TEST(test_failed_initialisation_is_repeated);
+    RUN_TEST(test_failed_zero_write_is_reported);
     return UNITY_END();
 }
