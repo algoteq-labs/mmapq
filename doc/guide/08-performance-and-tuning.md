@@ -27,6 +27,23 @@ mapper waits for a slow disk, usually milliseconds, it maps nothing for the
 others. Mapping ahead absorbs that at ordinary rates. Give a queue its own
 runtime when its tail must not depend on another queue's.
 
+`regions_to_map_ahead` says how many regions the runtime prepares ahead of
+each writer, poller and reader (default 2; C and Rust can set it). The disk can
+hold the mapper for 5 to 15 ms while it extends a file, and a writer that
+reaches a region that is not ready waits. At 4 million 128-byte messages a
+second a 4 MB region lasts 8 ms, so one region ahead is not always enough and
+two give 16 ms. Every further region keeps 8 MB more mapped and allocated per
+writer (4 MB of headers, 4 MB of payload), and the largest value is
+`ring_size - 2`, so more than two also needs a larger ring. With three writers
+appending flat out, any value above 1 was 4 to 5 % slower on our machine. Up to
+0.2.2 the setting had no effect: every queue used 1.
+
+A long batch pays for the distance. Completing a batch stores its count in the
+region where the batch began, and if that region has given up its place in the
+ring, the writer waits until it is mapped again. That happens when a batch
+touches `ring_size - regions_to_map_ahead + 1` regions or more: three with the
+defaults, so with batches of more than 4 MB. Give such a queue a ring of 8.
+
 A separate runtime does not isolate everything. While one queue prepares a
 newly extended region, other threads of the process that map or unmap memory
 can wait with it: for as long as the disk makes it wait, and with very large

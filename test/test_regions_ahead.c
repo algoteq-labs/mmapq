@@ -93,9 +93,9 @@ static void test_range_leaves_room_for_the_region_just_left(void)
 
 static void test_default_fits_every_ring(void)
 {
-    TEST_ASSERT_EQUAL_INT(1, MMAPQ_INDEXED_QUEUE_DEFAULT_REGIONS_TO_MAP_AHEAD);
+    TEST_ASSERT_EQUAL_INT(2, MMAPQ_INDEXED_QUEUE_DEFAULT_REGIONS_TO_MAP_AHEAD);
     TEST_ASSERT_EQUAL_INT(1, mmapqi_default_regions_ahead(2));
-    for (int ring = 4; ring <= 64; ring *= 2) TEST_ASSERT_EQUAL_INT(1, mmapqi_default_regions_ahead(ring));
+    for (int ring = 4; ring <= 64; ring *= 2) TEST_ASSERT_EQUAL_INT(2, mmapqi_default_regions_ahead(ring));
 }
 
 /* A batch over several regions writes its count at its first byte: with the

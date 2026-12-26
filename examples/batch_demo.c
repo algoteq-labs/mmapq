@@ -10,6 +10,7 @@
  */
 
 #include "indexed_batch_queue.h"
+#include "indexed_queue.h"   /* the shared defaults */
 #include "indexed_batch_appender.h"
 #include "indexed_batch_poller.h"
 #include "batch_payload_iterator.h"
@@ -73,7 +74,7 @@ int main(void)
     MmapqIndexedBatchQueue *q = NULL;
     rc = mmapq_indexed_batch_queue_create(
         QUEUE_DIR, QUEUE_NAME,
-        REGION_SIZE, RING_SIZE, 1,
+        REGION_SIZE, RING_SIZE, MMAPQ_INDEXED_QUEUE_DEFAULT_REGIONS_TO_MAP_AHEAD,
         MAX_FILE_SIZE, 0, TIMEOUT_NS, 0,
         rt, rt, &q);
     if (rc != 0) { fprintf(stderr, "mmapq_indexed_batch_queue_create failed (rc=%d)\n", rc); return 1; }

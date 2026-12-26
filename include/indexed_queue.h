@@ -26,7 +26,7 @@
  * DEFAULTS:
  *   region_size:        4 MB  (4096 * 1024)
  *   ring_size:          4
- *   regions_to_map_ahead: 1
+ *   regions_to_map_ahead: 2
  *   max_file_size:      1 GB  (region_size * 256)
  *   timeout_ns:         10 seconds
  *
@@ -53,7 +53,7 @@
 
 #define MMAPQ_INDEXED_QUEUE_DEFAULT_REGION_SIZE         ((int32_t)(4096 * 1024))
 #define MMAPQ_INDEXED_QUEUE_DEFAULT_RING_SIZE           ((int32_t)4)
-#define MMAPQ_INDEXED_QUEUE_DEFAULT_REGIONS_TO_MAP_AHEAD ((int32_t)1)
+#define MMAPQ_INDEXED_QUEUE_DEFAULT_REGIONS_TO_MAP_AHEAD ((int32_t)2)
 #define MMAPQ_INDEXED_QUEUE_DEFAULT_MAX_FILE_SIZE       ((int64_t)MMAPQ_INDEXED_QUEUE_DEFAULT_REGION_SIZE * 256)
 #define MMAPQ_INDEXED_QUEUE_DEFAULT_TIMEOUT_NS          ((uint64_t)10 * 1000000000ULL)
 
@@ -89,8 +89,8 @@ typedef struct MmapqIndexedQueue MmapqIndexedQueue;
  * ring_size:          regions in the ring (power of two, typically 4)
  * regions_to_map_ahead: how many regions the runtime threads prepare ahead of
  *                     each writer, poller and reader of this queue; 0 to
- *                     ring_size - 2 (a ring of 2 takes 1 at most). 1 is the
- *                     default. More gives a slow disk
+ *                     ring_size - 2 (a ring of 2 takes 1 at most). 2 is the
+ *                     default and suits a ring of 4. More gives a slow disk
  *                     more time before a writer has to wait for its next
  *                     region, and keeps one more region of headers and one of
  *                     payload mapped, and allocated on disk, per writer.

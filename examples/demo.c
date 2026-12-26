@@ -151,7 +151,7 @@ int main(void)
     if (mmapq_indexed_queue_create(
         QUEUE_DIR, QUEUE_NAME,
         REGION_SIZE, RING_SIZE,
-        1,
+        MMAPQ_INDEXED_QUEUE_DEFAULT_REGIONS_TO_MAP_AHEAD,
         MAX_FILE_SIZE, 0,
         TIMEOUT_NS, 0, rt, rt, &q) != 0) return 1;
 

@@ -111,6 +111,7 @@
  * append defect reproduced (64 KiB regions, 256 KiB files). */
 #define REGION_SIZE   (64 * 1024)
 #define RING_SIZE     4
+#define REGIONS_AHEAD MMAPQ_INDEXED_QUEUE_DEFAULT_REGIONS_TO_MAP_AHEAD   /* what users get */
 #define MAX_FILE_SIZE ((int64_t)REGION_SIZE * 4)
 #define TIMEOUT_NS    5000000000ULL
 #define TIMEOUT_NS_PLANT 1000000ULL   /* MKTSIM_RUNTIME_MISCLASSIFY: the armed
@@ -1326,7 +1327,7 @@ static int run_trader(const char *dir, const char *qname, int trader, uint32_t i
     MmapqRuntime *rt = NULL;
     if (async && mmapq_runtime_region_mapper(&rt) != 0) { fprintf(stderr, "%s: runtime\n", who); return 2; }
     MmapqIndexedQueue *q = NULL;
-    int rc = mmapq_indexed_queue_create(dir, qname, REGION_SIZE, RING_SIZE, 1, MAX_FILE_SIZE, 0,
+    int rc = mmapq_indexed_queue_create(dir, qname, REGION_SIZE, RING_SIZE, REGIONS_AHEAD, MAX_FILE_SIZE, 0,
                                         timeout_ns, archivable, rt, rt, &q);
     if (rc) { fprintf(stderr, "%s: queue create rc=%d\n", who, rc); return 2; }
     MmapqIndexedAppender *a = NULL;
@@ -1355,7 +1356,7 @@ static int run_trader(const char *dir, const char *qname, int trader, uint32_t i
     MmapqIndexedBatchPoller *bp = NULL;
     Engine be; BReplay br; int baid = -1;
     if (batch_on) {
-        rc = mmapq_indexed_batch_queue_create(dir, BATCH_QNAME, REGION_SIZE, RING_SIZE, 1,
+        rc = mmapq_indexed_batch_queue_create(dir, BATCH_QNAME, REGION_SIZE, RING_SIZE, REGIONS_AHEAD,
                                               MAX_FILE_SIZE, 0, timeout_ns, 0, rt, rt, &bq);
         if (rc) { fprintf(stderr, "%s: batch queue create rc=%d\n", who, rc); return 2; }
         if (want_id >= 0) {
@@ -1909,7 +1910,7 @@ static int run_gateway(const char *dir, const char *qname, int gw, uint32_t inc,
     MmapqRuntime *rt = NULL;
     if (async && mmapq_runtime_region_mapper(&rt) != 0) { fprintf(stderr, "%s: runtime\n", who); return 2; }
     MmapqIndexedQueue *q = NULL;
-    int rc = mmapq_indexed_queue_create(dir, qname, REGION_SIZE, RING_SIZE, 1, MAX_FILE_SIZE, 0,
+    int rc = mmapq_indexed_queue_create(dir, qname, REGION_SIZE, RING_SIZE, REGIONS_AHEAD, MAX_FILE_SIZE, 0,
                                         TIMEOUT_NS, archivable, rt, rt, &q);
     if (rc) { fprintf(stderr, "%s: queue create rc=%d\n", who, rc); return 2; }
     MmapqIndexedAppender *a = NULL;
@@ -2908,7 +2909,7 @@ static int run_snapshotter(const char *dir, const char *qname, const char *stopf
     int writes = k_prev > 0 ? 1 : 0;   /* snap_<k_prev> already on disk after recovery */
 
     MmapqIndexedQueue *q = NULL;
-    if (mmapq_indexed_queue_create(dir, qname, REGION_SIZE, RING_SIZE, 1, MAX_FILE_SIZE, 0,
+    if (mmapq_indexed_queue_create(dir, qname, REGION_SIZE, RING_SIZE, REGIONS_AHEAD, MAX_FILE_SIZE, 0,
                                    TIMEOUT_NS, 1, NULL, NULL, &q)) {
         fprintf(stderr, "snapshotter: queue create\n");
         mmapq_indexed_archiver_close(a); close(lockfd); engine_free(&e); return 2;
@@ -3074,7 +3075,7 @@ static int run_snapshotter(const char *dir, const char *qname, const char *stopf
 static int run_snapjoin(const char *dir, const char *qname)
 {
     MmapqIndexedQueue *q = NULL;
-    if (mmapq_indexed_queue_create(dir, qname, REGION_SIZE, RING_SIZE, 1, MAX_FILE_SIZE, 0,
+    if (mmapq_indexed_queue_create(dir, qname, REGION_SIZE, RING_SIZE, REGIONS_AHEAD, MAX_FILE_SIZE, 0,
                                    TIMEOUT_NS, 0, NULL, NULL, &q)) { fprintf(stderr, "snapjoin: queue\n"); return 1; }
     MmapqIndexedReader *rd = NULL;
     if (mmapq_indexed_queue_create_reader(q, &rd)) { fprintf(stderr, "snapjoin: reader\n"); return 1; }
@@ -3146,7 +3147,7 @@ static int xfr_replay(const char *dir, const char *qname, const char *who,
                       int64_t from, int64_t last, uint64_t *in_out, int64_t *n_out)
 {
     MmapqIndexedQueue *q = NULL;
-    if (mmapq_indexed_queue_create(dir, qname, REGION_SIZE, RING_SIZE, 1, MAX_FILE_SIZE, 0,
+    if (mmapq_indexed_queue_create(dir, qname, REGION_SIZE, RING_SIZE, REGIONS_AHEAD, MAX_FILE_SIZE, 0,
                                    TIMEOUT_NS, 0, NULL, NULL, &q)) { fprintf(stderr, "%s: queue\n", who); return 1; }
     MmapqIndexedPoller *p = NULL;
     if (mmapq_indexed_queue_create_poller(q, &p)) { fprintf(stderr, "%s: poller\n", who); return 1; }
@@ -3190,7 +3191,7 @@ static int meta_archivable(const char *dir, const char *qname)
 static int run_exportimport(const char *dir, const char *qname, const char *dstdir)
 {
     MmapqIndexedQueue *q = NULL;
-    if (mmapq_indexed_queue_create(dir, qname, REGION_SIZE, RING_SIZE, 1, MAX_FILE_SIZE, 0,
+    if (mmapq_indexed_queue_create(dir, qname, REGION_SIZE, RING_SIZE, REGIONS_AHEAD, MAX_FILE_SIZE, 0,
                                    TIMEOUT_NS, 0, NULL, NULL, &q)) { fprintf(stderr, "xfr: queue\n"); return 1; }
     MmapqIndexedReader *rd = NULL;
     if (mmapq_indexed_queue_create_reader(q, &rd)) { fprintf(stderr, "xfr: reader\n"); return 1; }
@@ -3275,7 +3276,7 @@ static int check_log_lines(const Engine *e, const char *path, const char *kind1,
 static int run_verify(const char *dir, const char *qname, int nlogs, char **logs)
 {
     MmapqIndexedQueue *q = NULL;
-    if (mmapq_indexed_queue_create(dir, qname, REGION_SIZE, RING_SIZE, 1, MAX_FILE_SIZE, 0,
+    if (mmapq_indexed_queue_create(dir, qname, REGION_SIZE, RING_SIZE, REGIONS_AHEAD, MAX_FILE_SIZE, 0,
                                    TIMEOUT_NS, 0, NULL, NULL, &q)) { fprintf(stderr, "verify: queue\n"); return 1; }
     MmapqIndexedReader *rd = NULL;
     if (mmapq_indexed_queue_create_reader(q, &rd)) { fprintf(stderr, "verify: reader\n"); return 1; }
@@ -3358,7 +3359,7 @@ static int run_verify(const char *dir, const char *qname, int nlogs, char **logs
     snprintf(bdir, sizeof bdir, "%s/%s", dir, BATCH_QNAME);
     if (access(bdir, F_OK) == 0) {
         MmapqIndexedBatchQueue *bq = NULL;
-        if (mmapq_indexed_batch_queue_create(dir, BATCH_QNAME, REGION_SIZE, RING_SIZE, 1,
+        if (mmapq_indexed_batch_queue_create(dir, BATCH_QNAME, REGION_SIZE, RING_SIZE, REGIONS_AHEAD,
                                              MAX_FILE_SIZE, 0, TIMEOUT_NS, 0, NULL, NULL, &bq)) {
             fprintf(stderr, "verify: batch queue\n"); return 1;
         }
