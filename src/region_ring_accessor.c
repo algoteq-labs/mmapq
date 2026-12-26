@@ -91,6 +91,7 @@ static WrapResult ring_accessor_wrap(RegionAccessor *self, int64_t position, Buf
     int64_t absolute_index = position >> impl->shift_for_region_size;
     int     ring_slot      = (int)(absolute_index & impl->regions_length_mask);
 
+    mmapqi_region_ring_set_wanted(impl->ring, absolute_index, impl->current_absolute_index > absolute_index);
     WrapResult result = region_wrap(impl->ring->regions[ring_slot], position, buffer);
 
     if (result == WRAP_SUCCESS) {
@@ -196,6 +197,7 @@ static WrapResult ring_accessor_wrap_no_premap(RegionAccessor *self, int64_t pos
     int64_t absolute_index = position >> impl->shift_for_region_size;
     int     ring_slot      = (int)(absolute_index & impl->regions_length_mask);
 
+    mmapqi_region_ring_set_wanted(impl->ring, absolute_index, 0);
     WrapResult result = region_wrap_no_premap(impl->ring->regions[ring_slot], position, buffer);
     if (result == WRAP_SUCCESS) {
         self->active_address = buffer->data;

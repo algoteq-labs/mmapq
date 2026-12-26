@@ -124,6 +124,8 @@ typedef struct {
     int64_t          retouch_min_window;
     int64_t          retouch_last;
     uint64_t         retouch_last_ns;
+    /* The caller's region (absolute index * 2, + 1 when it goes backwards). */
+    _Atomic int64_t  wanted;
 } AsyncMappingImpl;
 
 /* ── Re-touch ────────────────────────────────────────────────────────────────
@@ -193,8 +195,21 @@ static int async_mapping_execute(MmapqExecutable *self)
 {
     AsyncMappingImpl *impl = (AsyncMappingImpl *)self->ctx;
     int work = 0;
-    for (int i = 0; i < impl->ring_size; i++) {
-        work += mmapqi_region_async_process_request(impl->regions[i]);
+    /* The caller's region first, then the ones in its direction, nearest first,
+     * looking again from the start after every request served: serving one takes
+     * milliseconds, and the caller may have asked for a nearer region since. In
+     * slot order, a region asked for just after its slot was passed waited for
+     * all the others: 39 ms with 14 regions ahead (XPS, 2026-12-25).
+     * At most ring_size requests per call, so that the re-touch below and the
+     * other rings of the runtime get their turn. */
+    for (int i = 0; i < impl->ring_size && work < impl->ring_size; i++) {
+        /* relaxed: a hint; process_request synchronises on the region's state */
+        int64_t wanted = atomic_load_explicit(&impl->wanted, memory_order_relaxed);
+        int64_t slot   = (wanted >> 1) + ((wanted & 1) ? -(int64_t)i : (int64_t)i);
+        if (mmapqi_region_async_process_request(impl->regions[slot & (impl->ring_size - 1)])) {
+            work++;
+            i = -1;
+        }
     }
     async_retouch(impl);   /* not counted as work: it must not keep the thread from idling */
     return work;
@@ -429,6 +444,13 @@ static void async_ring_close(RegionRing *self)
 
     /* Step 3: close file mapper — all regions are now unmapped */
     file_mapper_close(impl->file_mapper);
+}
+
+void mmapqi_region_ring_set_wanted(RegionRing *ring, int64_t absolute_index, int backward)
+{
+    if (!ring->is_async) return;
+    AsyncMappingImpl *m = ((AsyncRingImpl *)ring->impl)->mapping_impl;
+    atomic_store_explicit(&m->wanted, absolute_index * 2 + (backward ? 1 : 0), memory_order_relaxed);
 }
 
 void mmapqi_region_ring_set_retouch(RegionRing *ring, const _Atomic int64_t *frontier,

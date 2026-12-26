@@ -114,6 +114,13 @@ int mmapqi_region_ring_async_create(
  */
 void mmapqi_region_ring_destroy(RegionRing *ring);
 
+/**
+ * Tell the runtime thread which region the caller is at and which way it is
+ * going, so that the region it needs next is prepared first. A hint: it orders
+ * the work and nothing else. No-op on a sync ring.
+ */
+void mmapqi_region_ring_set_wanted(RegionRing *ring, int64_t absolute_index, int backward);
+
 /* ── Default ring configuration ─────────────────────────────────────────── */
 #define REGION_RING_DEFAULT_SIZE          4   /* power of two */
 #define REGION_RING_DEFAULT_PREMAP_AHEAD  1   /* map 1 region ahead */

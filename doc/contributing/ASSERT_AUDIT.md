@@ -11,7 +11,9 @@ committed_ranges.c with the extracted helpers.)
 internal/header_reader.h so the call disappears into both pollers; its
 WRAP_UNWRAPPED fatal assert moved with it — header_reader.c 2→1,
 header_reader.h 0→1, total unchanged.)
-Last verified: 2026-12-25 (last-index search in the mapped header regions —
+Last verified: 2026-12-26 (the mapper serves the nearest region first —
+sites of two files shifted; re-pinned, count and dispositions unchanged.
+Previously: 2026-12-25 (last-index search in the mapped header regions —
 the peek functions shifted sites in four files; re-pinned, count and
 dispositions unchanged. Previously: 2026-12-24 (full disk without fallocate — the check in rw_map
 shifted the sites of file_mapper_single_rw.c; re-pinned, dispositions
@@ -187,14 +189,14 @@ Lines 239, 335-336, 366, 411, 424, 448, 511. Internal dispatch null checks. (CAN
 
 ### region_ring.c — 2 (all I)
 
-Lines 21, 269. Internal dispatch null checks. (CAND-24: shifted — the
+Lines 21, 284. Internal dispatch null checks. (CAND-24: shifted — the
 stdio include and AsyncRingImpl's timeout_ns field. ASAN-01: shifted —
 the close-wait floor constant above async_ring_close. 0.3.0 re-touch:
 shifted by the re-touch state and async_retouch, sites unchanged.)
 
 ### region_ring_accessor.c — 6 (all I)
 
-Lines 85-86, 158, 190-191, 216. Internal dispatch null checks. (CAND-59:
+Lines 85-86, 159, 191-192, 218. Internal dispatch null checks. (CAND-59:
 the floor-check setter's `acc` NULL check is new at :158 — `acc` is the
 accessor passed by the appender at create, not caller input; the wrap and
 close sites shifted below it. 0.3.0 re-touch: shifted by the two
