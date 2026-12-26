@@ -2,6 +2,8 @@
 #include "indexed_batch_reader.h"
 #include "indexed_batch_archiver.h"
 #include "indexed_queue.h"
+#include "internal/regions_ahead.h"
+#include "internal/region_ring_accessor.h"
 #include "mmap_platform.h"
 #include "internal/mmap_assert.h"
 #include "internal/header_codec.h"
@@ -68,6 +70,8 @@ int mmapq_indexed_batch_queue_create(
     if (ring_size <= 0) return MMAPQ_EINVAL;
     if ((ring_size & (ring_size - 1)) != 0) return MMAPQ_EINVAL;
     if (ring_size < mmapq_min_ring_size(region_size)) return MMAPQ_EINVAL;
+    if (regions_to_map_ahead < 0) return MMAPQ_EINVAL;
+    if (regions_to_map_ahead > mmapqi_max_regions_ahead(ring_size)) return MMAPQ_EINVAL;
     if (max_file_size <= 0) return MMAPQ_EINVAL;
     if (max_file_size % region_size != 0) return MMAPQ_EINVAL;
     /* Explicit though implied today — reclaim's contiguity assumption
@@ -126,9 +130,12 @@ int mmapq_indexed_batch_queue_create_appender(
     if (q->closed) return MMAPQ_ECLOSED;
     int drc = create_queue_directory(q->directory, q->queue_name);
     if (drc != 0) return drc;
-    return mmapq_indexed_batch_appender_create(q->directory, q->queue_name,
-        q->region_size, q->ring_size, q->max_file_size, q->timeout_ns,
-        q->archivable, q->write_runtime, q->start_index, out);
+    return mmapqi_indexed_batch_appender_create_ahead(
+        q->directory, q->queue_name,
+        q->region_size, q->ring_size, q->regions_to_map_ahead,
+        q->max_file_size, q->timeout_ns,
+        q->archivable, q->write_runtime, -1,
+        q->start_index, out);
 }
 
 int mmapq_indexed_batch_queue_create_appender_with_id(
@@ -140,9 +147,9 @@ int mmapq_indexed_batch_queue_create_appender_with_id(
     if (q->closed) return MMAPQ_ECLOSED;
     int drc = create_queue_directory(q->directory, q->queue_name);
     if (drc != 0) return drc;
-    return mmapq_indexed_batch_appender_create_with_id(
+    return mmapqi_indexed_batch_appender_create_ahead(
         q->directory, q->queue_name,
-        q->region_size, q->ring_size,
+        q->region_size, q->ring_size, q->regions_to_map_ahead,
         q->max_file_size, q->timeout_ns,
         q->archivable, q->write_runtime, appender_id,
         q->start_index, out);
@@ -155,8 +162,10 @@ int mmapq_indexed_batch_queue_create_poller(
     *out = NULL;
     if (q == NULL) return MMAPQ_EINVAL;
     if (q->closed) return MMAPQ_ECLOSED;
-    return mmapq_indexed_batch_poller_create(q->directory, q->queue_name,
+    int rc = mmapq_indexed_batch_poller_create(q->directory, q->queue_name,
         q->ring_size, q->timeout_ns, q->read_runtime, out);
+    if (rc == 0) mmapqi_indexed_batch_poller_set_regions_ahead(*out, q->regions_to_map_ahead);
+    return rc;
 }
 
 int mmapq_indexed_batch_queue_create_reader(
@@ -166,8 +175,10 @@ int mmapq_indexed_batch_queue_create_reader(
     *out = NULL;
     if (q == NULL) return MMAPQ_EINVAL;
     if (q->closed) return MMAPQ_ECLOSED;
-    return mmapq_indexed_batch_reader_create(q->directory, q->queue_name,
+    int rc = mmapq_indexed_batch_reader_create(q->directory, q->queue_name,
         q->ring_size, q->timeout_ns, q->read_runtime, out);
+    if (rc == 0) mmapqi_indexed_batch_reader_set_regions_ahead(*out, q->regions_to_map_ahead);
+    return rc;
 }
 
 int mmapq_indexed_batch_queue_create_archiver(

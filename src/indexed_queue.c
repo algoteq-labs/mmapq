@@ -3,6 +3,7 @@
 #include "internal/header_codec.h"
 #include "internal/platform_internal.h"
 #include "internal/region_ring_accessor.h"
+#include "internal/regions_ahead.h"
 #include "mmap_platform.h"
 
 #include <stdlib.h>
@@ -37,7 +38,7 @@ int mmapq_min_ring_size(int32_t region_size)
 {
     if (region_size <= 0) return MMAPQ_INDEXED_QUEUE_DEFAULT_RING_SIZE;
     int64_t need  = (MMAPQI_HEADER_BLOCK_BYTES + region_size - 1) / region_size
-                  + REGION_RING_ACCESSOR_DEFAULT_REGIONS_AHEAD;
+                  + REGION_RING_ACCESSOR_DEFAULT_REGIONS_AHEAD;   /* the least that is useful, not the default */
     int p2 = 1;
     while ((int64_t)p2 < need) p2 <<= 1;
     return p2;
@@ -92,6 +93,8 @@ int mmapq_indexed_queue_create(
     if (ring_size <= 0) return MMAPQ_EINVAL;
     if ((ring_size & (ring_size - 1)) != 0) return MMAPQ_EINVAL;
     if (ring_size < mmapq_min_ring_size(region_size)) return MMAPQ_EINVAL;
+    if (regions_to_map_ahead < 0) return MMAPQ_EINVAL;
+    if (regions_to_map_ahead > mmapqi_max_regions_ahead(ring_size)) return MMAPQ_EINVAL;
     if (max_file_size <= 0) return MMAPQ_EINVAL;
     if (max_file_size % region_size != 0) return MMAPQ_EINVAL;
     /* Implied by the rules above today; kept explicit — the archivers'
@@ -175,11 +178,11 @@ int mmapq_indexed_queue_create_appender(MmapqIndexedQueue *q, MmapqIndexedAppend
     int drc = create_queue_directory(q->directory, q->queue_name);
     if (drc != 0) return drc;
 
-    return mmapq_indexed_appender_create(
+    return mmapqi_indexed_appender_create_ahead(
         q->directory, q->queue_name,
-        q->region_size, q->ring_size,
+        q->region_size, q->ring_size, q->regions_to_map_ahead,
         q->max_file_size, q->timeout_ns,
-        q->archivable, q->write_runtime,
+        q->archivable, q->write_runtime, -1,
         q->start_index, out);
 }
 
@@ -196,9 +199,9 @@ int mmapq_indexed_queue_create_appender_with_id(
     int drc = create_queue_directory(q->directory, q->queue_name);
     if (drc != 0) return drc;
 
-    return mmapq_indexed_appender_create_with_id(
+    return mmapqi_indexed_appender_create_ahead(
         q->directory, q->queue_name,
-        q->region_size, q->ring_size,
+        q->region_size, q->ring_size, q->regions_to_map_ahead,
         q->max_file_size, q->timeout_ns,
         q->archivable, q->write_runtime, appender_id,
         q->start_index, out);
@@ -211,9 +214,11 @@ int mmapq_indexed_queue_create_poller(MmapqIndexedQueue *q, MmapqIndexedPoller *
     if (q == NULL) return MMAPQ_EINVAL;
     if (atomic_load_explicit(&q->closed, memory_order_relaxed)) return MMAPQ_ECLOSED;
 
-    return mmapq_indexed_poller_create(
+    int rc = mmapq_indexed_poller_create(
         q->directory, q->queue_name,
         q->ring_size, q->timeout_ns, q->read_runtime, out);
+    if (rc == 0) mmapqi_indexed_poller_set_regions_ahead(*out, q->regions_to_map_ahead);
+    return rc;
 }
 
 int mmapq_indexed_queue_create_reader(MmapqIndexedQueue *q, MmapqIndexedReader **out)
@@ -223,9 +228,11 @@ int mmapq_indexed_queue_create_reader(MmapqIndexedQueue *q, MmapqIndexedReader *
     if (q == NULL) return MMAPQ_EINVAL;
     if (atomic_load_explicit(&q->closed, memory_order_relaxed)) return MMAPQ_ECLOSED;
 
-    return mmapq_indexed_reader_create(
+    int rc = mmapq_indexed_reader_create(
         q->directory, q->queue_name,
         q->ring_size, q->timeout_ns, q->read_runtime, out);
+    if (rc == 0) mmapqi_indexed_reader_set_regions_ahead(*out, q->regions_to_map_ahead);
+    return rc;
 }
 
 int mmapq_indexed_queue_create_archiver(MmapqIndexedQueue *q, MmapqIndexedArchiver **out)

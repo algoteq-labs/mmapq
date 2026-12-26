@@ -6,6 +6,8 @@
 #include "batch_payload_iterator.h"
 #include "internal/mmap_assert.h"
 #include "internal/test_hooks.h"
+#include "internal/regions_ahead.h"
+#include "internal/region_ring_accessor.h"
 #include "mmap_platform.h"
 #include "internal/batch_payload_iterator_internal.h"
 
@@ -16,6 +18,7 @@ struct MmapqIndexedBatchPoller {
     char                *directory;
     char                *queue_name;
     int                  ring_size;
+    int                  regions_to_map_ahead;
     uint64_t             timeout_ns;
     MmapqRuntime             *runtime;
 
@@ -47,7 +50,7 @@ static int poller_init(MmapqIndexedBatchPoller *p)
         return 0;
     }
 
-    int acc_rc = mmapqi_queue_region_accessor_create_ro(p->directory, p->queue_name, queue_meta_region_size(p->queue_meta), p->ring_size, 1, queue_meta_max_file_size(p->queue_meta), p->timeout_ns, p->runtime, &p->ro_acc);
+    int acc_rc = mmapqi_queue_region_accessor_create_ro(p->directory, p->queue_name, queue_meta_region_size(p->queue_meta), p->ring_size, p->regions_to_map_ahead, queue_meta_max_file_size(p->queue_meta), p->timeout_ns, p->runtime, &p->ro_acc);
     if (acc_rc != 0) {
         mmapqi_queue_meta_close(p->queue_meta);
         p->queue_meta = NULL;
@@ -114,6 +117,7 @@ int mmapq_indexed_batch_poller_create(
     p->queue_name = strdup(queue_name);
     if (p->queue_name == NULL) { free(p->directory); free(p); return MMAPQ_ENOMEM; }
     p->ring_size  = ring_size;
+    p->regions_to_map_ahead = mmapqi_default_regions_ahead(ring_size);
     p->timeout_ns = timeout_ns;
     p->runtime    = runtime;
     p->closed           = 0;
@@ -121,6 +125,11 @@ int mmapq_indexed_batch_poller_create(
 
     *out = p;
     return 0;
+}
+
+void mmapqi_indexed_batch_poller_set_regions_ahead(MmapqIndexedBatchPoller *p, int regions_to_map_ahead)
+{
+    p->regions_to_map_ahead = regions_to_map_ahead;
 }
 
 /* ── Polling ─────────────────────────────────────────────────────────────── */

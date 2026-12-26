@@ -63,8 +63,7 @@
  * mmapq_min_ring_size — minimum ring_size to avoid thrashing the header walk.
  *
  * The header vertical walk has a working set of one header block (32 KiB),
- * and the premap engine maps regions_to_map_ahead regions past the current
- * one. The ring span (ring_size * region_size) must hold both.
+ * and the premap engine maps at least one region past the current one. The ring span (ring_size * region_size) must hold both.
  *
  * Returns a power-of-two ring_size, or MMAPQ_INDEXED_QUEUE_DEFAULT_RING_SIZE for
  * invalid region_size (<= 0).
@@ -88,7 +87,16 @@ typedef struct MmapqIndexedQueue MmapqIndexedQueue;
  *                     header-file reclaim relies on whole blocks per file, and
  *                     region mmap offsets must stay page-aligned (CAND-38 rule)
  * ring_size:          regions in the ring (power of two, typically 4)
- * regions_to_map_ahead: premap count (typically 1)
+ * regions_to_map_ahead: how many regions the runtime threads prepare ahead of
+ *                     each writer, poller and reader of this queue; 0 to
+ *                     ring_size - 2 (a ring of 2 takes 1 at most). 1 is the
+ *                     default. More gives a slow disk
+ *                     more time before a writer has to wait for its next
+ *                     region, and keeps one more region of headers and one of
+ *                     payload mapped, and allocated on disk, per writer.
+ *                     0: nothing is prepared ahead and every region change
+ *                     waits for its mapping. No effect without a runtime.
+ *                     Up to 0.2.2 the value was ignored and 1 was used.
  * max_file_size:      preferred maximum file size (used ONLY if creating new).
  *                     A multiple of region_size (and therefore of the 32 KB
  *                     header block)
@@ -106,7 +114,8 @@ typedef struct MmapqIndexedQueue MmapqIndexedQueue;
  * created when the first appender is created.
  *
  * Returns 0 on success and sets *out_queue. Returns a negative MMAPQ_* error
- * code on failure (EINVAL for bad arguments, ECLOSED for allocation failures)
+ * code on failure (EINVAL for bad arguments, a regions_to_map_ahead out of
+ * range included, ECLOSED for allocation failures)
  * and sets *out_queue to NULL.
  */
 int mmapq_indexed_queue_create(

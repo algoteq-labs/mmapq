@@ -11,9 +11,10 @@ committed_ranges.c with the extracted helpers.)
 internal/header_reader.h so the call disappears into both pollers; its
 WRAP_UNWRAPPED fatal assert moved with it — header_reader.c 2→1,
 header_reader.h 0→1, total unchanged.)
-Last verified: 2026-12-26 (the mapper serves the nearest region first; an old
-failure is tried again —
-sites of three files shifted; re-pinned, count and dispositions unchanged.
+Last verified: 2026-12-26 (regions_to_map_ahead: the setting reaches the
+participants, the mapper serves the nearest region first, an old failure is
+tried again — sites of five files shifted; re-pinned, count and dispositions
+unchanged.
 Previously: 2026-12-25 (last-index search in the mapped header regions —
 the peek functions shifted sites in four files; re-pinned, count and
 dispositions unchanged. Previously: 2026-12-24 (full disk without fallocate — the check in rw_map
@@ -147,13 +148,13 @@ Lines 84. Internal dispatch fatal check (WRAP_UNWRAPPED in mmapqi_header_read). 
 
 | Line | Disposition | Verified |
 |---|---|---|
-| 217 length + 4 > region_size | I | Phase 6a converted. Guarded by EINVAL checks at public entry points. (CAND-49: line moved, site unchanged; CAND-54: moved again by the archivable-field struct addition, site unchanged; CAND-50: moved by the torn-tail leading fence, then back by the item-5 payload_iter field removal, site unchanged; CAND-58: moved by the walk-accessor struct fields, site unchanged; APPEND-HOTPATH-01: moved by the cold-frontier-loop split, site unchanged; moved again by the framing-only crash-contract comment on the leading fence, site unchanged; 0.3.0 re-touch: moved by the two includes and the atomic positions, site unchanged.) |
+| 218 length + 4 > region_size | I | Phase 6a converted. Guarded by EINVAL checks at public entry points. (CAND-49: line moved, site unchanged; CAND-54: moved again by the archivable-field struct addition, site unchanged; CAND-50: moved by the torn-tail leading fence, then back by the item-5 payload_iter field removal, site unchanged; CAND-58: moved by the walk-accessor struct fields, site unchanged; APPEND-HOTPATH-01: moved by the cold-frontier-loop split, site unchanged; moved again by the framing-only crash-contract comment on the leading fence, site unchanged; 0.3.0 re-touch: moved by the two includes and the atomic positions, site unchanged.) |
 
 ### indexed_poller.c — 1 (1 I)
 
 | Line | Disposition | Verified |
 |---|---|---|
-| 253 unknown handler directive | I | Internal: MMAP_ASSERT(0) guards unreachable default in switch. (INIT-LATCH-EIO-01: moved by the meta-init latch line, site unchanged. ALLOC-FAIL-01: moved by the meta-init latch line, site unchanged. CAND-17: line moved, site unchanged. DOC-01: moved by the X6 comment rewrite above it, site unchanged. POLL-ARCH-01: moved by the failure-path re-check blocks above it, site unchanged. PERMANENT-NOT-TRANSIENT: moved by the payload-miss classification above it, site unchanged.) |
+| 260 unknown handler directive | I | Internal: MMAP_ASSERT(0) guards unreachable default in switch. (INIT-LATCH-EIO-01: moved by the meta-init latch line, site unchanged. ALLOC-FAIL-01: moved by the meta-init latch line, site unchanged. CAND-17: line moved, site unchanged. DOC-01: moved by the X6 comment rewrite above it, site unchanged. POLL-ARCH-01: moved by the failure-path re-check blocks above it, site unchanged. PERMANENT-NOT-TRANSIENT: moved by the payload-miss classification above it, site unchanged.) |
 
 ### indexed_reader.c — 1 (0 V)
 
@@ -197,7 +198,7 @@ shifted by the re-touch state and async_retouch, sites unchanged.)
 
 ### region_ring_accessor.c — 6 (all I)
 
-Lines 85-86, 159, 191-192, 218. Internal dispatch null checks. (CAND-59:
+Lines 93-94, 167, 199-200, 226. Internal dispatch null checks. (CAND-59:
 the floor-check setter's `acc` NULL check is new at :158 — `acc` is the
 accessor passed by the appender at create, not caller input; the wrap and
 close sites shifted below it. 0.3.0 re-touch: shifted by the two

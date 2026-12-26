@@ -15,6 +15,7 @@
 #include "internal/test_hooks.h"
 #include "internal/test_reach.h"
 #include "internal/mmap_assert.h"
+#include "internal/regions_ahead.h"
 #include "mmap_platform.h"
 
 #include <stdlib.h>
@@ -756,6 +757,7 @@ static int appender_create_internal(
     AppenderIdPool *id_pool,
     uint8_t         appender_id,
     int64_t         start_index,
+    int             regions_to_map_ahead,
     MmapqIndexedAppender **out)
 {
     if (out == NULL) return MMAPQ_EINVAL;
@@ -832,7 +834,7 @@ static int appender_create_internal(
     /* Create RW region accessors */
     rc = mmapqi_queue_region_accessor_create_rw(
         directory, queue_name, reconciled_region_size, ring_size,
-        REGION_RING_ACCESSOR_DEFAULT_REGIONS_AHEAD,
+        regions_to_map_ahead,
         reconciled_max_file_size, timeout_ns, runtime, appender_id,
         &a->rw_acc);
     if (rc != 0) {
@@ -962,6 +964,43 @@ static int appender_create_internal(
 
 /* ── Factory functions ───────────────────────────────────────────────────── */
 
+int mmapqi_indexed_appender_create_ahead(
+    const char *directory,
+    const char *queue_name,
+    int32_t     region_size,
+    int         ring_size,
+    int         regions_to_map_ahead,
+    int64_t     max_file_size,
+    uint64_t    timeout_ns,
+    int         archivable,
+    MmapqRuntime    *runtime,
+    int         appender_id,
+    int64_t     start_index,
+    MmapqIndexedAppender **out)
+{
+    if (out == NULL) return MMAPQ_EINVAL;
+    *out = NULL;
+    if (directory  == NULL) return MMAPQ_EINVAL;
+    if (queue_name == NULL) return MMAPQ_EINVAL;
+
+    /* The pool is opened here and owned by the appender */
+    AppenderIdPool *pool = NULL;
+    int rc = mmapqi_appender_id_pool_open(directory, queue_name, &pool);
+    if (rc != 0) return rc;
+
+    int id = appender_id;
+    if (id < 0) id = mmapqi_appender_id_pool_acquire(pool);
+    else if (!mmapqi_appender_id_pool_try_acquire(pool, (uint8_t)id)) id = -1;
+    if (id < 0) {
+        mmapqi_appender_id_pool_close(pool);
+        return MMAPQ_EIDCONFLICT;
+    }
+
+    return appender_create_internal(directory, queue_name, region_size, ring_size,
+                                      max_file_size, timeout_ns, archivable, runtime,
+                                      pool, (uint8_t)id, start_index, regions_to_map_ahead, out);
+}
+
 int mmapq_indexed_appender_create(
     const char *directory,
     const char *queue_name,
@@ -974,25 +1013,9 @@ int mmapq_indexed_appender_create(
     int64_t     start_index,
     MmapqIndexedAppender **out)
 {
-    if (out == NULL) return MMAPQ_EINVAL;
-    *out = NULL;
-    if (directory  == NULL) return MMAPQ_EINVAL;
-    if (queue_name == NULL) return MMAPQ_EINVAL;
-
-    /* Acquire an ID from the pool — pool is opened here and owned by the appender */
-    AppenderIdPool *pool = NULL;
-    int rc = mmapqi_appender_id_pool_open(directory, queue_name, &pool);
-    if (rc != 0) return rc;
-
-    int id = mmapqi_appender_id_pool_acquire(pool);
-    if (id < 0) {
-        mmapqi_appender_id_pool_close(pool);
-        return MMAPQ_EIDCONFLICT;
-    }
-
-    return appender_create_internal(directory, queue_name, region_size, ring_size,
-                                      max_file_size, timeout_ns, archivable, runtime,
-                                      pool, (uint8_t)id, start_index, out);
+    return mmapqi_indexed_appender_create_ahead(
+        directory, queue_name, region_size, ring_size, mmapqi_default_regions_ahead(ring_size),
+        max_file_size, timeout_ns, archivable, runtime, -1, start_index, out);
 }
 
 int mmapq_indexed_appender_create_with_id(
@@ -1008,24 +1031,9 @@ int mmapq_indexed_appender_create_with_id(
     int64_t     start_index,
     MmapqIndexedAppender **out)
 {
-    if (out == NULL) return MMAPQ_EINVAL;
-    *out = NULL;
-    if (directory  == NULL) return MMAPQ_EINVAL;
-    if (queue_name == NULL) return MMAPQ_EINVAL;
-
-    AppenderIdPool *pool = NULL;
-    int rc = mmapqi_appender_id_pool_open(directory, queue_name, &pool);
-    if (rc != 0) return rc;
-
-    int ok = mmapqi_appender_id_pool_try_acquire(pool, appender_id);
-    if (!ok) {
-        mmapqi_appender_id_pool_close(pool);
-        return MMAPQ_EIDCONFLICT;
-    }
-
-    return appender_create_internal(directory, queue_name, region_size, ring_size,
-                                      max_file_size, timeout_ns, archivable, runtime,
-                                      pool, appender_id, start_index, out);
+    return mmapqi_indexed_appender_create_ahead(
+        directory, queue_name, region_size, ring_size, mmapqi_default_regions_ahead(ring_size),
+        max_file_size, timeout_ns, archivable, runtime, appender_id, start_index, out);
 }
 
 /* ── mmapq_indexed_appender_append ─────────────────────────────────────────────── */

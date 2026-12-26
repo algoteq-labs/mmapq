@@ -186,8 +186,8 @@ static inline int64_t header_payload_position(uint64_t header)
  *     premap): < 2^59 + 2^15 + 2^31*2^30 = 2^59 + 2^61 < 2^63.
  * region_size <= 2^30 is enforced (int32_t, positive, power of two:
  * indexed_queue.c:83-84, indexed_batch_queue.c:60-61, queue_meta.c:91-96);
- * regions_to_map_ahead is unchecked but is an int, so < 2^31
- * (indexed_queue.c:101, queue_region_accessor.c:98).
+ * regions_to_map_ahead is at most ring_size - 2 (or 1), checked by both queue
+ * creates (mmapqi_max_regions_ahead), and is an int, so < 2^31 in any case.
  *
  * The value matches the 56-bit payload-position field so the docs carry one
  * number. Beyond MAX the position wraps mod 2^64 and can land on a valid,

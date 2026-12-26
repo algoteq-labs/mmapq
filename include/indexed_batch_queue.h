@@ -45,7 +45,8 @@ typedef struct MmapqIndexedBatchQueue MmapqIndexedBatchQueue;
  *                     multiple of the OS page size (CAND-38 geometry rule —
  *                     see mmapq_indexed_queue_create)
  * ring_size:          number of simultaneously mapped regions
- * regions_to_map_ahead: number of regions to pre-map in the background (0 = sync mode)
+ * regions_to_map_ahead: how many regions the runtime threads prepare ahead,
+ *                     0 to ring_size - 2 (see mmapq_indexed_queue_create)
  * max_file_size:      maximum size of a single rolled payload file (a
  *                     multiple of region_size, therefore of the 32 KB
  *                     header block)

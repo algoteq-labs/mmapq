@@ -24,6 +24,7 @@ TESTS=(
     test_region_async
     test_region_ring
     test_region_ring_accessor
+    test_regions_ahead
     test_fixed_size_region
     test_runtime
     test_header_codec

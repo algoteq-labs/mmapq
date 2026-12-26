@@ -32,7 +32,8 @@
  *
  * Owns its RegionRing. close() closes the ring and releases all resources.
  *
- * INVARIANT: regions_to_map_ahead < ring_size (MMAP_ASSERT enforced).
+ * INVARIANT: regions_to_map_ahead < ring_size (MMAPQ_EINVAL otherwise). The
+ * queues allow less: mmapqi_max_regions_ahead.
  * INVARIANT: region_size must be a power of two (MMAP_ASSERT enforced).
  * INVARIANT: premap_trigger_ratio must be in (0.0, 1.0] (MMAP_ASSERT enforced).
  */
@@ -99,6 +100,19 @@ const uint8_t *mmapqi_region_ring_accessor_peek(RegionAccessor *acc, int64_t pos
 /* ── Default configuration ───────────────────────────────────────────────── */
 #define REGION_RING_ACCESSOR_DEFAULT_PREMAP_RATIO   0.5
 #define REGION_RING_ACCESSOR_DEFAULT_REGIONS_AHEAD  1
+
+/* The largest regions_to_map_ahead a queue accepts: ring_size - 2, so that the
+ * region just left stays mapped behind the current one (a batch that crosses
+ * regions writes its count there). A ring of 2 has no room for both and keeps
+ * the 1 it always had. */
+static inline int mmapqi_max_regions_ahead(int ring_size)
+{
+    return ring_size > 3 ? ring_size - 2 : 1;
+}
+
+/* The default for this ring: MMAPQ_INDEXED_QUEUE_DEFAULT_REGIONS_TO_MAP_AHEAD,
+ * or less where the ring is too small for it. */
+int mmapqi_default_regions_ahead(int ring_size);
 
 /* ── Append positions the runtime thread reads ───────────────────────────────
  * relaxed: the appending thread reads its own stores, and for the runtime

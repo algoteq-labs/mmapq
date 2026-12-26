@@ -5,6 +5,8 @@
 #include "internal/header_codec.h"
 #include "internal/mmap_assert.h"
 #include "internal/test_hooks.h"
+#include "internal/regions_ahead.h"
+#include "internal/region_ring_accessor.h"
 #include "mmap_platform.h"
 
 #include <stdlib.h>
@@ -109,7 +111,7 @@ int mmapq_indexed_poller_create(
     p->queue_name          = strdup(queue_name);
     if (p->queue_name == NULL) { free(p->directory); free(p); return MMAPQ_ENOMEM; }
     p->ring_size           = ring_size;
-    p->regions_to_map_ahead = REGION_RING_ACCESSOR_DEFAULT_REGIONS_AHEAD;
+    p->regions_to_map_ahead = mmapqi_default_regions_ahead(ring_size);
     p->timeout_ns          = timeout_ns;
     p->runtime             = runtime;
     p->current_index       = QUEUE_META_INITIAL_START_INDEX;
@@ -118,6 +120,11 @@ int mmapq_indexed_poller_create(
 
     *out = p;
     return 0;
+}
+
+void mmapqi_indexed_poller_set_regions_ahead(MmapqIndexedPoller *p, int regions_to_map_ahead)
+{
+    p->regions_to_map_ahead = regions_to_map_ahead;
 }
 
 /* ── mmapq_indexed_poller_poll ─────────────────────────────────────────────────── */

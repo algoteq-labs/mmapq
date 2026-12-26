@@ -1,6 +1,7 @@
 #include "internal/region_ring_accessor.h"
 #include "internal/mmap_assert.h"
 #include "internal/test_hooks.h"
+#include "indexed_queue.h"
 #include "mmap_platform.h"
 
 #include <stdlib.h>
@@ -76,6 +77,13 @@ static void trigger_premap_backward(RingAccessorImpl *impl, int64_t absolute_ind
         region_map(impl->ring->regions[ring_slot], map_position);
     }
     impl->current_absolute_index = absolute_index;
+}
+
+int mmapqi_default_regions_ahead(int ring_size)
+{
+    int most = mmapqi_max_regions_ahead(ring_size);
+    return MMAPQ_INDEXED_QUEUE_DEFAULT_REGIONS_TO_MAP_AHEAD < most
+         ? MMAPQ_INDEXED_QUEUE_DEFAULT_REGIONS_TO_MAP_AHEAD : most;
 }
 
 /* ── wrap — sequential access with premap ────────────────────────────────── */

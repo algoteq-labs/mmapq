@@ -5,6 +5,8 @@
 #include "internal/header_codec.h"
 #include "internal/mmap_assert.h"
 #include "internal/test_hooks.h"
+#include "internal/regions_ahead.h"
+#include "internal/region_ring_accessor.h"
 #include "mmap_platform.h"
 #include "internal/batch_payload_iterator_internal.h"
 
@@ -104,7 +106,7 @@ int mmapq_indexed_batch_reader_create(
     r->queue_name           = strdup(queue_name);
     if (r->queue_name == NULL) { free(r->directory); free(r); return MMAPQ_ENOMEM; }
     r->ring_size            = ring_size;
-    r->regions_to_map_ahead = REGION_RING_ACCESSOR_DEFAULT_REGIONS_AHEAD;
+    r->regions_to_map_ahead = mmapqi_default_regions_ahead(ring_size);
     r->timeout_ns           = timeout_ns;
     r->runtime              = runtime;
     r->cached_last_index    = HEADER_NULL_INDEX;
@@ -113,6 +115,11 @@ int mmapq_indexed_batch_reader_create(
 
     *out = r;
     return 0;
+}
+
+void mmapqi_indexed_batch_reader_set_regions_ahead(MmapqIndexedBatchReader *r, int regions_to_map_ahead)
+{
+    r->regions_to_map_ahead = regions_to_map_ahead;
 }
 
 static void reader_fill_context(MmapqIndexedBatchReader *r, int64_t index, MmapqBatchReadingContext *ctx)
