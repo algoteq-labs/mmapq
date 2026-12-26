@@ -5,6 +5,9 @@
 #include "internal/file_mapper.h"
 #include "internal/file_initialiser.h"
 
+#include "mmap_platform.h"
+
+#include <stdatomic.h>
 #include <stdint.h>
 #include <unistd.h>
 #include <pthread.h>
@@ -189,6 +192,111 @@ void test_async_close_unmaps_region(void)
 
 /* ── main ────────────────────────────────────────────────────────────────── */
 
+/* ── A failure from before the caller arrived ────────────────────────────── */
+
+static uintptr_t (*real_map)(FileMapper *, int64_t, int32_t);
+static atomic_int map_fails, map_calls, stop_driver;
+
+static uintptr_t failing_map(FileMapper *self, int64_t position, int32_t length)
+{
+    atomic_fetch_add(&map_calls, 1);
+    return atomic_load(&map_fails) ? FILE_MAPPER_IO_ERROR : real_map(self, position, length);
+}
+
+static uintptr_t missing_map(FileMapper *self, int64_t position, int32_t length)
+{
+    atomic_fetch_add(&map_calls, 1);
+    return atomic_load(&map_fails) ? FILE_MAPPER_FILE_NOT_FOUND : real_map(self, position, length);
+}
+
+static void *drive(void *arg)
+{
+    (void)arg;
+    while (!atomic_load(&stop_driver)) mmapqi_region_async_process_request(reg);
+    return NULL;
+}
+
+/* A region mapped ahead fails (a full disk, an unreadable file) and the cause
+ * goes away before the caller gets there: the caller must get the region, not
+ * the old error. If the cause is still there, it gets the error at once, after
+ * one more try. */
+void test_async_failure_of_a_premap_is_tried_again(void)
+{
+    real_map = fm->map;
+    fm->map  = failing_map;
+    for (int cured = 0; cured < 2; cured++) {
+        atomic_store(&map_fails, 1); atomic_store(&map_calls, 0); atomic_store(&stop_driver, 0);
+        region_map(reg, 0);
+        TEST_ASSERT_EQUAL_INT(1, mmapqi_region_async_process_request(reg));
+        TEST_ASSERT_EQUAL_INT(1, atomic_load(&map_calls));
+        atomic_store(&map_fails, !cured);
+        pthread_t t;
+        TEST_ASSERT_EQUAL_INT(0, pthread_create(&t, NULL, drive, NULL));
+        Buffer buf = {0};
+        uint64_t t0 = mmapq_monotonic_nanos();
+        WrapResult r = region_wrap(reg, 0, &buf);
+        uint64_t took = mmapq_monotonic_nanos() - t0;
+        atomic_store(&stop_driver, 1);
+        pthread_join(t, NULL);
+        TEST_ASSERT_EQUAL(cured ? WRAP_SUCCESS : WRAP_IO_ERROR, r);
+        TEST_ASSERT_EQUAL_INT(2, atomic_load(&map_calls));
+        TEST_ASSERT_TRUE(took < TIMEOUT_NS / 2);
+    }
+    fm->map = real_map;
+}
+
+/* With a mapping timeout too short to see the outcome, the next call must
+ * report the failure of the map that the call before it asked for. Only the
+ * failure of a premap is not reported, once. */
+void test_async_lasting_failure_is_reported_with_a_short_timeout(void)
+{
+    mmapqi_region_destroy(reg); reg = NULL;
+    TEST_ASSERT_EQUAL_INT(0, mmapqi_region_async_create(fm, REGION_SIZE, 0, REGION_MAX_FILE_NOT_FOUND_ERRORS,
+                                                        REGION_MAX_BEYOND_FILE_SIZE_ERRORS, &reg));
+    real_map = fm->map;
+    fm->map  = failing_map;
+    atomic_store(&map_fails, 1);
+    Buffer buf = {0};
+    region_map(reg, 0);                                             /* a premap */
+    TEST_ASSERT_EQUAL_INT(1, mmapqi_region_async_process_request(reg));
+    for (int i = 0; i < 5; i++) {
+        TEST_ASSERT_EQUAL(WRAP_MAP_TIMED_OUT, region_wrap(reg, 0, &buf));
+        TEST_ASSERT_EQUAL_INT(1, mmapqi_region_async_process_request(reg));
+        TEST_ASSERT_EQUAL(WRAP_IO_ERROR, region_wrap(reg, 0, &buf));
+    }
+    /* the failure of a wrap at one position says nothing about another */
+    TEST_ASSERT_EQUAL(WRAP_MAP_TIMED_OUT, region_wrap(reg, 0, &buf));
+    TEST_ASSERT_EQUAL_INT(1, mmapqi_region_async_process_request(reg));
+    atomic_store(&map_fails, 0);
+    TEST_ASSERT_EQUAL(WRAP_MAP_TIMED_OUT, region_wrap(reg, REGION_SIZE, &buf));
+    TEST_ASSERT_EQUAL_INT(1, mmapqi_region_async_process_request(reg));
+    TEST_ASSERT_EQUAL(WRAP_SUCCESS, region_wrap(reg, REGION_SIZE, &buf));
+    fm->map = real_map;
+}
+
+/* A region asked for too early (its file is not there yet) is asked for again
+ * by the next premap, and failed premaps do not count against the caller. */
+void test_async_failed_premap_starts_over(void)
+{
+    real_map = fm->map;
+    fm->map  = missing_map;
+    atomic_store(&map_fails, 1); atomic_store(&map_calls, 0);
+    for (int i = 1; i <= REGION_MAX_FILE_NOT_FOUND_ERRORS + 2; i++) {
+        region_map(reg, 0);
+        TEST_ASSERT_EQUAL_INT(1, mmapqi_region_async_process_request(reg));
+        TEST_ASSERT_EQUAL_INT(i, atomic_load(&map_calls));
+    }
+    atomic_store(&map_fails, 0); atomic_store(&stop_driver, 0);     /* the file is there now */
+    pthread_t t;
+    TEST_ASSERT_EQUAL_INT(0, pthread_create(&t, NULL, drive, NULL));
+    Buffer buf = {0};
+    WrapResult r = region_wrap(reg, 0, &buf);
+    atomic_store(&stop_driver, 1);
+    pthread_join(t, NULL);
+    TEST_ASSERT_EQUAL(WRAP_SUCCESS, r);
+    fm->map = real_map;
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -200,5 +308,8 @@ int main(void)
     RUN_TEST(test_async_size_returns_region_size);
     RUN_TEST(test_async_process_request_returns_work_done);
     RUN_TEST(test_async_close_unmaps_region);
+    RUN_TEST(test_async_failure_of_a_premap_is_tried_again);
+    RUN_TEST(test_async_lasting_failure_is_reported_with_a_short_timeout);
+    RUN_TEST(test_async_failed_premap_starts_over);
     return UNITY_END();
 }

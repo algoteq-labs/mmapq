@@ -385,11 +385,13 @@ void test_header_file_boundary_fd_limit_stays_etimedout(void)
 /* Full filesystem, by hook: the reservation of payload region 1 (position
  * WP_REGION of the lane's first payload file) fails with ENOSPC. The hook
  * is armed after the queue exists and before the appender joins, and it
- * matches that one reservation only: in sync mode the map at index 32; in
- * async mode the premap of region 1, whenever the mapper thread services
- * it — the premap fails and its error is reported when index 32 wraps
- * region 1. Either way index 32 gets MMAPQ_EIO at once, and the same call
- * succeeds once the hook is spent (the space is back).
+ * matches the reservations of that one region, for as long as it is armed:
+ * in sync mode the map at index 32; in async mode the premap of region 1,
+ * whenever the mapper thread services it, and the map that index 32 asks
+ * for when it finds that the premap failed earlier. Either way index 32
+ * gets MMAPQ_EIO at once, and the same call succeeds once the hook is
+ * disarmed (the space is back). A hook that failed one reservation only
+ * would be spent on the premap: index 32 would then rightly succeed.
  * WPE-ASYNC-ARM-RACE-01: the hook used to fail "the next reservation",
  * armed after the appender existed; in async mode the header file's
  * region-1 premap (also position 32768, issued by the join) could take it

@@ -73,6 +73,7 @@ struct AsyncRegionImpl {
 
     int       error_code;
     int64_t   error_position;   /* the position whose map failed (ERROR state) */
+    int       awaited;          /* the last request was one a wrap waited for, not a premap; caller's thread only */
     int       file_not_found_counter;
     int       beyond_file_size_counter;
 };
@@ -268,6 +269,18 @@ static WrapResult await_mapped(AsyncRegionImpl *impl, int64_t region_start_posit
     uint64_t start_ns = mmapq_monotonic_nanos();
     int spin = 0;
 
+    /* A permanent failure left by a premap may be long out of date (a full disk
+     * that has space again, a file readable again). Forget it and map now; if
+     * that fails too, the loop reports it. Not one left by a wrap of this same
+     * region that timed out before it saw the outcome: with a timeout shorter than a mapping,
+     * every call would forget it and none report it. */
+    if (s == &ERROR_OPS && impl->error_code == (int)FILE_MAPPER_IO_ERROR
+        && !(impl->awaited && impl->error_position == region_start_position)) {
+        impl->error_code = 0;
+        set_state(impl, &UNMAPPED_OPS);
+    }
+    impl->awaited = 1;
+
     while (1) {
         s = get_state(impl);
         const RegionStateOps *next = s->request_map(impl, region_start_position);
@@ -413,8 +426,19 @@ static int async_map(Region *self, int64_t position)
 
     AsyncRegionImpl *impl = (AsyncRegionImpl *)self->base.impl;
     const RegionStateOps *s    = get_state(impl);
+    if (s == &ERROR_OPS) {
+        /* An earlier request failed, perhaps because it came before the file
+         * did: this one starts over. Without it the region would be mapped only
+         * when the caller is there. The failures so far do not count against
+         * the caller. The runtime thread leaves a region in ERROR alone. */
+        impl->error_code               = 0;
+        impl->file_not_found_counter   = 0;
+        impl->beyond_file_size_counter = 0;
+        set_state(impl, &UNMAPPED_OPS);
+        s = &UNMAPPED_OPS;
+    }
     const RegionStateOps *next = s->request_map(impl, position);
-    if (next != s) set_state(impl, next);
+    if (next != s) { impl->awaited = 0; set_state(impl, next); }
 
     return (get_state(impl) == &MAPPED_OPS && impl->position == position) ? 1 : 0;
 }

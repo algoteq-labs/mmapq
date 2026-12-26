@@ -178,9 +178,9 @@ static int rw_populate_write(void *addr, size_t length)
 
 /* CAND-41 test hook — see internal/test_hooks.h. Atomic: it is armed on
  * the test's thread and taken on the async mapper thread (rw_map runs
- * there with asynchronous mapping). WPE-ASYNC-ARM-RACE-01: it fails ONE
- * reservation, chosen by file kind and position, so a premap of another
- * file (the header file's next region) cannot take it first. */
+ * there with asynchronous mapping). WPE-ASYNC-ARM-RACE-01: it fails the
+ * reservations of one position in one kind of file, until it is disarmed, so
+ * a premap of another file (the header file's next region) is not affected. */
 #ifdef MMAPQ_TEST_HOOKS
 static _Atomic int     wpe_reserve_enospc_kind;       /* 0 = disarmed */
 static _Atomic int64_t wpe_reserve_enospc_position;
@@ -190,7 +190,7 @@ void mmapq_test_hook_set_wpe_reserve_enospc_at(int kind, int64_t position)
     atomic_store(&wpe_reserve_enospc_position, position);
     atomic_store(&wpe_reserve_enospc_kind, kind);
 }
-int mmapqi_wpe_reserve_enospc_take(const char *file_path, int64_t position)
+int mmapqi_wpe_reserve_enospc_fires(const char *file_path, int64_t position)
 {
     int kind = atomic_load(&wpe_reserve_enospc_kind);
     if (kind == 0 || position != atomic_load(&wpe_reserve_enospc_position)) return 0;
@@ -198,7 +198,7 @@ int mmapqi_wpe_reserve_enospc_take(const char *file_path, int64_t position)
     base = base != NULL ? base + 1 : file_path;
     const char *want = kind == MMAPQI_WPE_HEADER ? "header_" : "payload_";
     if (strncmp(base, want, strlen(want)) != 0) return 0;
-    return atomic_compare_exchange_strong(&wpe_reserve_enospc_kind, &kind, 0);
+    return 1;
 }
 #endif
 
@@ -220,7 +220,7 @@ int mmapqi_wpe_reserve_enospc_take(const char *file_path, int64_t position)
 static int rw_reserve(SingleFileRwImpl *impl, int64_t position, int32_t length)
 {
 #ifdef MMAPQ_TEST_HOOKS
-    if (mmapqi_wpe_reserve_enospc_take(impl->file_path, position)) return ENOSPC;
+    if (mmapqi_wpe_reserve_enospc_fires(impl->file_path, position)) return ENOSPC;
     if (atomic_load(&rw_no_fallocate)) errno = EOPNOTSUPP; else   /* as if the call failed */
 #endif
     if (fallocate(impl->fd, 0, (off_t)position, (off_t)length) == 0) return 0;

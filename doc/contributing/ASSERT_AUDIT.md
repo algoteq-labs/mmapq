@@ -11,8 +11,9 @@ committed_ranges.c with the extracted helpers.)
 internal/header_reader.h so the call disappears into both pollers; its
 WRAP_UNWRAPPED fatal assert moved with it — header_reader.c 2→1,
 header_reader.h 0→1, total unchanged.)
-Last verified: 2026-12-26 (the mapper serves the nearest region first —
-sites of two files shifted; re-pinned, count and dispositions unchanged.
+Last verified: 2026-12-26 (the mapper serves the nearest region first; an old
+failure is tried again —
+sites of three files shifted; re-pinned, count and dispositions unchanged.
 Previously: 2026-12-25 (last-index search in the mapped header regions —
 the peek functions shifted sites in four files; re-pinned, count and
 dispositions unchanged. Previously: 2026-12-24 (full disk without fallocate — the check in rw_map
@@ -185,7 +186,7 @@ Internal dispatch NULL checks.
 
 ### region_async.c — 8 (all I)
 
-Lines 239, 335-336, 366, 411, 424, 448, 511. Internal dispatch null checks. (CAND-59: shifted by the map-process test hook; CAND-41: shifted by the error_position field and the IO-error branch, sites unchanged; 0.3.0 re-touch: shifted by the include, the mapped_ns field, retouch_pages and mmapqi_region_async_retouch, sites unchanged; shifted by async_peek, sites unchanged.)
+Lines 240, 348-349, 379, 424, 448, 472, 535. Internal dispatch null checks. (CAND-59: shifted by the map-process test hook; CAND-41: shifted by the error_position field and the IO-error branch, sites unchanged; 0.3.0 re-touch: shifted by the include, the mapped_ns field, retouch_pages and mmapqi_region_async_retouch, sites unchanged; shifted by async_peek, sites unchanged.)
 
 ### region_ring.c — 2 (all I)
 
