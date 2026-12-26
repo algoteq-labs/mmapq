@@ -158,6 +158,7 @@ int mmapqi_queue_region_accessor_create_rw(
             free(acc->queue_name); free(acc->directory); free(acc);
             return rc;
         }
+        mmapqi_region_ring_accessor_set_forward_only(acc->header);
     }
 
     /* ── RW payload accessor for this appender ──────────────────────────── */
@@ -191,6 +192,7 @@ int mmapqi_queue_region_accessor_create_rw(
         }
     }
     acc->payload[appender_id].occupied = 1;
+    mmapqi_region_ring_accessor_set_forward_only(acc->payload[appender_id].accessor);
 
     *out = acc;
     return 0;

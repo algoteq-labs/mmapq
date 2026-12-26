@@ -137,6 +137,21 @@ static inline int64_t mmapqi_retouch_min_window(int64_t page)
 }
 _Static_assert(2 * MMAPQI_HEADER_BLOCK_BYTES <= 65536, "a sweep must cover two header blocks");
 
+/**
+ * For a writer's accessor: a step back prepares nothing further back.
+ *
+ * A reader that goes back may be replaying in reverse, so the regions behind
+ * it are prepared. A writer only steps back to store the count of a batch that
+ * crossed into the next region, and goes on forward at once. Regions behind it
+ * would take the slots of the ones prepared ahead (with 2 ahead on a ring of 4,
+ * both), and those would be mapped again without their pages made writable: a
+ * page fault for every page the writer enters. The step is remembered, so the
+ * way forward asks for the regions ahead again, in case the step itself took
+ * one of their slots: with 2 ahead on a ring of 4, storing the count of a batch
+ * that touches three regions is enough, and the writer waits for that mapping.
+ */
+void mmapqi_region_ring_accessor_set_forward_only(RegionAccessor *acc);
+
 /* The accessor's ring: see the same names in region_ring.h. */
 void mmapqi_region_ring_accessor_set_retouch(RegionAccessor *acc, const _Atomic int64_t *frontier,
                                              int64_t align, int64_t min_window);

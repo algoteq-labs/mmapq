@@ -13,7 +13,8 @@ WRAP_UNWRAPPED fatal assert moved with it — header_reader.c 2→1,
 header_reader.h 0→1, total unchanged.)
 Last verified: 2026-12-26 (regions_to_map_ahead: the setting reaches the
 participants, the mapper serves the nearest region first, an old failure is
-tried again — sites of five files shifted; re-pinned, count and dispositions
+tried again, a writer that steps back prepares nothing — sites of six files
+shifted; re-pinned, count and dispositions
 unchanged.
 Previously: 2026-12-25 (last-index search in the mapped header regions —
 the peek functions shifted sites in four files; re-pinned, count and
@@ -198,7 +199,7 @@ shifted by the re-touch state and async_retouch, sites unchanged.)
 
 ### region_ring_accessor.c — 6 (all I)
 
-Lines 93-94, 167, 199-200, 226. Internal dispatch null checks. (CAND-59:
+Lines 94-95, 169, 208-209, 235. Internal dispatch null checks. (CAND-59:
 the floor-check setter's `acc` NULL check is new at :158 — `acc` is the
 accessor passed by the appender at create, not caller input; the wrap and
 close sites shifted below it. 0.3.0 re-touch: shifted by the two

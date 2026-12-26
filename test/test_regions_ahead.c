@@ -256,6 +256,61 @@ static void fill_batches(void)
     mmapq_indexed_batch_queue_close(q);
 }
 
+/* A batch that begins in one region and has its message in the next sends the
+ * writer back to store the count. Up to 0.2.2 that step asked for regions
+ * further back, in the slots of the ones mapped ahead, and those had to be
+ * mapped again. The pause lets the runtime thread see what the step asked for:
+ * the writer's next append asks for something else. */
+static void test_a_batch_writer_maps_every_region_once(void)
+{
+    static const struct { int ring, ahead; } rings[] = { { 4, 1 }, { 4, 2 }, { 8, 2 }, { 8, 6 } };
+    static char big[16000];   /* four in a region; the fifth batch crosses */
+    for (size_t k = 0; k < sizeof rings / sizeof rings[0]; k++) {
+        MmapqIndexedBatchQueue *q = NULL; MmapqIndexedBatchAppender *a = NULL;
+        cleanup(); mkdir(DIR, 0775);
+        TEST_ASSERT_EQUAL_INT(0, make_batch_queue(rings[k].ring, rings[k].ahead, &q));
+        start_log(0);
+        TEST_ASSERT_EQUAL_INT(0, mmapq_indexed_batch_queue_create_appender(q, &a));
+        for (int i = 0; i < 80; i++) {
+            TEST_ASSERT_EQUAL_INT64(i, mmapq_indexed_batch_appender_append_and_commit(a, big, sizeof big));
+            usleep(2000);
+        }
+        int64_t last = settled(1, 1, 19 + rings[k].ahead);
+        int times[64] = { 0 };
+        TEST_ASSERT_LESS_THAN_INT64(64, last);
+        for (int i = 0, n = atomic_load(&map_count); i < n; i++)
+            if (maps[i].rw && maps[i].payload) times[maps[i].region]++;
+        for (int64_t r = 0; r <= last; r++) TEST_ASSERT_EQUAL_INT(1, times[r]);
+        mmapq_test_hook_set_async_map_process_pre(NULL);
+        mmapq_indexed_batch_appender_close(a);
+        mmapq_indexed_batch_queue_close(q);
+    }
+}
+
+/* A batch that began three regions back takes the slot of the next region
+ * (ring of 4) to store its count. The next append, still in the same region,
+ * asks for the next one again, before the writer needs it. */
+static void test_a_long_step_back_gets_the_next_region_back(void)
+{
+    MmapqIndexedBatchQueue *q = NULL; MmapqIndexedBatchAppender *a = NULL; MmapqMutableBatch *m = NULL;
+    TEST_ASSERT_EQUAL_INT(0, make_batch_queue(4, 2, &q));
+    start_log(0);
+    TEST_ASSERT_EQUAL_INT(0, mmapq_indexed_batch_queue_create_appender(q, &a));
+    TEST_ASSERT_EQUAL_INT(0, mmapq_indexed_batch_appender_start_batch_checked(a, &m));
+    for (int i = 0; i < 3 * PER_REGION + 10; i++) TEST_ASSERT_GREATER_OR_EQUAL_INT32(0, mmapq_mutable_batch_append(m, kilobyte, sizeof kilobyte));
+    TEST_ASSERT_EQUAL_INT64(5, settled(1, 1, 5));       /* the writer is in region 3 */
+    TEST_ASSERT_EQUAL_INT64(0, mmapq_mutable_batch_complete(m));
+    usleep(30000);
+    int before = atomic_load(&map_count), again = 0;
+    TEST_ASSERT_EQUAL_INT64(1, mmapq_indexed_batch_appender_append_and_commit(a, "x", 1));
+    usleep(30000);
+    for (int i = before, n = atomic_load(&map_count); i < n; i++) again += maps[i].rw && maps[i].payload && maps[i].region == 4;
+    TEST_ASSERT_EQUAL_INT(1, again);
+    mmapq_test_hook_set_async_map_process_pre(NULL);
+    mmapq_indexed_batch_appender_close(a);
+    mmapq_indexed_batch_queue_close(q);
+}
+
 static MmapqNextMove go_on(int64_t index, uint8_t appender, const void *data, int32_t length, void *ctx)
 {
     (void)index; (void)appender; (void)data; (void)length; (void)ctx;
@@ -504,6 +559,8 @@ int main(void)
 #ifdef MMAPQ_TEST_HOOKS
     RUN_TEST(test_writers_map_as_far_ahead_as_the_queue_says);
     RUN_TEST(test_batch_writers_map_as_far_ahead_as_the_queue_says);
+    RUN_TEST(test_a_batch_writer_maps_every_region_once);
+    RUN_TEST(test_a_long_step_back_gets_the_next_region_back);
     RUN_TEST(test_pollers_and_readers_map_as_far_ahead_as_the_queue_says);
     RUN_TEST(test_batch_pollers_and_readers_map_as_far_ahead_as_the_queue_says);
     RUN_TEST(test_a_writer_finds_every_region_ready_across_header_files);

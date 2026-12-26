@@ -31,6 +31,7 @@ typedef struct {
     int         shift_for_region_size;  /* log2(region_size), for fast division   */
     int64_t     region_mask;            /* region_size - 1, for fast offset       */
     int64_t     current_absolute_index; /* last region index where premap fired   */
+    int         forward_only;           /* a writer: see ..._set_forward_only     */
     /* CAND-59: optional adoption-time floor check (NULL = none). Installed
      * only on an appender's RW header accessor; see
      * mmapqi_region_ring_accessor_set_floor_check. */
@@ -135,7 +136,8 @@ static WrapResult ring_accessor_wrap(RegionAccessor *self, int64_t position, Buf
                 if (impl->current_absolute_index < absolute_index) {
                     trigger_premap_forward(impl, absolute_index);
                 } else if (impl->current_absolute_index > absolute_index) {
-                    trigger_premap_backward(impl, absolute_index);
+                    if (impl->forward_only) impl->current_absolute_index = absolute_index;
+                    else                    trigger_premap_backward(impl, absolute_index);
                 }
             }
         }
@@ -168,6 +170,13 @@ void mmapqi_region_ring_accessor_set_floor_check(
     RingAccessorImpl *impl = (RingAccessorImpl *)acc->impl;
     impl->floor_check = fn;
     impl->floor_ctx   = ctx;
+}
+
+/* ── A writer's accessor ─────────────────────────────────────────────────── */
+
+void mmapqi_region_ring_accessor_set_forward_only(RegionAccessor *acc)
+{
+    ((RingAccessorImpl *)acc->impl)->forward_only = 1;
 }
 
 /* ── Re-touch: forwarded to the ring ─────────────────────────────────────── */
