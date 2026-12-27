@@ -39,6 +39,8 @@ typedef struct {
     int              max_cache_size;
     int              check_file_size;
     int              no_create;    /* CAND-59: RW per-file mappers open existing only */
+    int            (*below_floor)(void *ctx, int64_t position);   /* see ..._create_missing */
+    void            *below_floor_ctx;
 
     FileCacheEntry  *cache;        /* array of max_cache_size entries          */
     int              cache_count;  /* number of entries currently in cache     */
@@ -180,6 +182,12 @@ static uintptr_t rolled_map(FileMapper *self, int64_t position, int32_t length)
     if (entry == NULL) return FILE_MAPPER_IO_ERROR;
 
     uintptr_t result = file_mapper_map(entry->mapper, position_in_file, length);
+    if (result == FILE_MAPPER_FILE_NOT_FOUND && impl->below_floor != NULL &&
+        !impl->below_floor(impl->below_floor_ctx, position)) {
+        int crc = mmapqi_file_mapper_rolled_create_file(self, position);
+        if (crc != 0) return crc == MMAPQ_ETIMEDOUT ? FILE_MAPPER_NULL_ADDRESS : FILE_MAPPER_IO_ERROR;
+        result = file_mapper_map(entry->mapper, position_in_file, length);
+    }
     if (file_mapper_is_address(result)) {
         entry->ref_count++;
     }
@@ -263,6 +271,14 @@ const char *mmapqi_rolled_prefix_and_mode(FileMapper *self, int *is_rw)
 }
 
 /* ── Explicit frontier create (CAND-59) ──────────────────────────────────── */
+
+void mmapqi_file_mapper_rolled_create_missing(
+    FileMapper *self, int (*below_floor)(void *ctx, int64_t position), void *ctx)
+{
+    RolledImpl *impl = (RolledImpl *)self->impl;
+    impl->below_floor_ctx = ctx;
+    impl->below_floor     = below_floor;
+}
 
 int mmapqi_file_mapper_rolled_create_file(FileMapper *self, int64_t position)
 {

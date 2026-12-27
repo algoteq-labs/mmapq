@@ -55,21 +55,31 @@ granularity" argument in `../design/archiving-design.md`.
 | `archivable_files()` lists files no live entry can need at the time of the call; `reclaim_files()` is always safe; hand deletion is safe provided no undo runs between the listing and the last unlink | M + P | The NoLiveLoss rows above; the deletion protocol in `../design/archiving-design.md`; the X5 wording in `../reference/persistence-contract.md` |
 
 **The commit floor.** A successful commit never returns an index below the
-`start_index` it observed. The commit path checks `start_index` before it
-creates a header file, and re-checks it whenever it maps a new header
-region, so a stale writer can only ever be rejected — never committed below
-the floor. One window remains: a writer that stalls between that check and
-the create, while the file is archived and reclaimed, re-creates it empty
-below `start_index`; it then rejects the file and commits at or above the
-floor. Operator-visible effect: a rare, empty header file may appear in an
+`start_index` it observed. A header file is created only after a check of
+`start_index`: by the commit that needs it or, with a runtime, by the runtime
+thread when it prepares the region ahead of the writer. The commit path checks
+again whenever it maps a new header region, so a stale writer can only ever be
+rejected — never committed below the floor. One window remains: a thread that
+stalls between the check and the create, while the file is archived and
+reclaimed, re-creates it empty below `start_index`; the writer then rejects the
+file and commits at or above the floor. This holds because an undo refuses an
+empty file, and because reclaimed files are put back only while no process has
+the queue open ([persistence contract](persistence-contract.md)).
+Operator-visible effect: a rare, empty header file may appear in an
 `archivable_files()` listing. Skip it when copying
 files aside; `reclaim_files()` deletes it from the live directory. Pins:
 `test_c59_p1`–`p8` (`test/test_c59_commit_floor_pins.c`, both runtimes;
 P5/P6 cover the stray file; `test/test_hdr_recreate_pins.c` drives the
-window itself). Code: `src/indexed_appender.c` /
+window itself, and holds the runtime thread before its check). Code: `src/indexed_appender.c` /
 `src/indexed_batch_appender.c` (`header_wrap_frontier`),
 `src/file_mapper_single_rw.c` (`no_create`), `src/queue_region_accessor.c`
-(the explicit frontier create).
+(the explicit frontier create), `src/file_mapper_rolled.c` (the runtime
+thread's create).
+
+**The newest header files may be empty.** With a runtime each is created up to
+`regions_to_map_ahead` regions before the first commit in it, as payload files
+are: usually one, several when a header file is smaller than the regions mapped
+ahead. Readers and archivers take them for the end of the queue.
 
 **Side effect — a reclaimed file's space is freed only when its last
 mapping unmaps.** `unlink` removes a reclaimed file's *name*; the inode and

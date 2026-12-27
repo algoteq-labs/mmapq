@@ -89,9 +89,10 @@ typedef struct QueueRegionAccessor {
  * Creates a RW header accessor and a RW payload accessor for appender_id.
  * The payload file is created if it does not exist. The header mapper is
  * open-existing-only (CAND-59): a missing header file maps as
- * WRAP_FILE_NOT_FOUND and is created only explicitly, at the frontier, via
- * mmapqi_queue_region_accessor_header_create — a reclaimed header file is
- * never silently re-created.
+ * WRAP_FILE_NOT_FOUND and is created only at or above start_index: by the
+ * commit path via mmapqi_queue_region_accessor_header_create, or ahead of it
+ * by the runtime thread (mmapqi_queue_region_accessor_set_header_floor) — a
+ * reclaimed header file is never silently re-created.
  *
  * runtime: the region mapper runtime for async mapping.
  * out:     out-parameter for the created accessor (NULL on failure)
@@ -147,8 +148,7 @@ int mmapqi_queue_region_accessor_create_ro(
  * phase, and the join's payload walks map through it. The append path keeps
  * the RW accessors — only the append position ever creates or extends a
  * file (CAND-51e's rule, now by construction; CAND-59 completes it for the
- * commit path: the RW header mapper never creates on map, and the explicit
- * frontier create runs only at a slot >= start_index).
+ * commit path: a header file is only ever created at a slot >= start_index).
  *
  * runtime: the region mapper runtime for async mapping.
  * out:     out-parameter for the created accessor (NULL on failure)
@@ -178,6 +178,29 @@ int mmapqi_queue_region_accessor_create_walk(
  */
 int mmapqi_queue_region_accessor_header_create(QueueRegionAccessor *acc,
                                                int64_t position);
+
+/**
+ * mmapqi_queue_region_accessor_set_header_floor — install the commit path's
+ * floor on a RW accessor. below_floor(ctx, position) returns nonzero when the
+ * header slot at `position` is below start_index. It is asked wherever the
+ * writer adopts a header mapping and, with a runtime, on the runtime thread
+ * before that creates the header file of a region it prepares ahead: the
+ * writer then does not wait for a new file. Call it before the first wrap.
+ *
+ * ctx must outlive that thread's use of the accessor: release it only after
+ * mmapqi_queue_region_accessor_close_writer returned 0.
+ */
+void mmapqi_queue_region_accessor_set_header_floor(
+    QueueRegionAccessor *acc, int (*below_floor)(void *ctx, int64_t position), void *ctx);
+
+/**
+ * mmapqi_queue_region_accessor_close_writer — close and free a RW accessor.
+ *
+ * Returns nonzero when a runtime thread could not be stopped. It may still
+ * read what the accessor was given (the floor's ctx, the re-touch positions):
+ * the caller must leak those.
+ */
+int mmapqi_queue_region_accessor_close_writer(QueueRegionAccessor *acc);
 
 /* ── Accessor retrieval ──────────────────────────────────────────────────── */
 

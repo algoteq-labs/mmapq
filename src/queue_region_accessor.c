@@ -207,6 +207,14 @@ static void (*frontier_pre_create_hook)(void) = NULL;
 void mmapq_test_hook_set_frontier_pre_create(void (*fn)(void)) { frontier_pre_create_hook = fn; }
 #endif
 
+void mmapqi_queue_region_accessor_set_header_floor(
+    QueueRegionAccessor *acc, int (*below_floor)(void *ctx, int64_t position), void *ctx)
+{
+    mmapqi_region_ring_accessor_set_floor_check(acc->header, below_floor, ctx);
+    if (acc->runtime != NULL)
+        mmapqi_file_mapper_rolled_create_missing(acc->header_mapper, below_floor, ctx);
+}
+
 int mmapqi_queue_region_accessor_header_create(QueueRegionAccessor *acc,
                                                int64_t position)
 {
@@ -471,4 +479,16 @@ void mmapqi_queue_region_accessor_close(QueueRegionAccessor *acc)
     free(acc->directory);
     free(acc->queue_name);
     free(acc);
+}
+
+int mmapqi_queue_region_accessor_close_writer(QueueRegionAccessor *acc)
+{
+    if (acc == NULL) return 0;
+    /* Every ring, whatever the first returns: each has its own state. */
+    int detached = acc->header != NULL && mmapqi_region_ring_accessor_close_detached(acc->header);
+    for (int i = 0; i < MAX_APPENDERS; i++)
+        if (acc->payload[i].occupied && acc->payload[i].accessor != NULL)
+            detached |= mmapqi_region_ring_accessor_close_detached(acc->payload[i].accessor);
+    mmapqi_queue_region_accessor_close(acc);
+    return detached;
 }

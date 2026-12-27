@@ -11,7 +11,10 @@ committed_ranges.c with the extracted helpers.)
 internal/header_reader.h so the call disappears into both pollers; its
 WRAP_UNWRAPPED fatal assert moved with it — header_reader.c 2→1,
 header_reader.h 0→1, total unchanged.)
-Last verified: 2026-12-26 (regions_to_map_ahead: the setting reaches the
+Last verified: 2026-12-27 (the runtime thread creates the next header file,
+and one call wraps and says where the caller is — sites of three files
+shifted; re-pinned, count and dispositions unchanged.
+Previously: 2026-12-26 (regions_to_map_ahead: the setting reaches the
 participants, the mapper serves the nearest region first, an old failure is
 tried again, a writer that steps back prepares nothing — sites of six files
 shifted; re-pinned, count and dispositions
@@ -82,7 +85,7 @@ rationale — the setter is called by both archivers).
 
 ### file_mapper_rolled.c — 12 (all I)
 
-Lines 93, 165-166, 170, 194-196, 204, 210, 240, 269, 271.
+Lines 95, 167-168, 172, 202-204, 212, 218, 248, 285, 287.
 (ALLOC-FAIL-01: the last nine moved by the NULL cache-entry check in
 `rolled_map`, sites unchanged. E12: every site moved down one by the `internal/test_reach.h` include, sites unchanged.
 CAND-41: moved by the `platform_internal.h` include and the shorter
@@ -92,10 +95,10 @@ oldest_idx/ref_count/length coherence. No caller-controlled values.
 
 The two CAND-59 additions are both in `mmapqi_file_mapper_rolled_create_file`
 (the explicit frontier-create entry point):
-- **:265 `self != NULL`** — the dispatch null check every `FileMapper` entry
+- **:285 `self != NULL`** — the dispatch null check every `FileMapper` entry
   point carries; `self` is the accessor's retained header-mapper handle,
   never caller input.
-- **:267 `impl->mode == MAP_MODE_READ_WRITE`** — explicit frontier creation
+- **:287 `impl->mode == MAP_MODE_READ_WRITE`** — explicit frontier creation
   is a write-path operation, wired only to the header's read-write mapper.
   An RO or walk mapper reaching it is an internal wiring error (creating a
   file through a read-only mapper would break the read-only contract), not
@@ -183,7 +186,7 @@ CAND-32.)
 
 ### queue_region_accessor.h — 2 (all I)
 
-Lines 189-190. (CAND-58: moved by the payload_checked field + the walk-accessor factory comment; CAND-59: moved by the header_mapper field + the frontier-create declaration, sites unchanged.)
+Lines 212-213. (CAND-58: moved by the payload_checked field + the walk-accessor factory comment; CAND-59: moved by the header_mapper field + the frontier-create declaration, sites unchanged.)
 Internal dispatch NULL checks.
 
 ### region_async.c — 8 (all I)

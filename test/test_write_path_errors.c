@@ -59,6 +59,7 @@
 #define WP_BIG       1000                        /* payload file fills first: 256 per file */
 #define WP_HDR_SI    ((int64_t)32768 - 10)       /* header file 0 has 10 free slots */
 #define WP_HDR_FIRST ((int64_t)32768)            /* first index in header file 1 */
+#define WP_HDR_SI_ASYNC (WP_HDR_SI - 4096)       /* one region earlier, see below */
 #define WPF_AT ((int64_t)32)                       /* first write needing region 1 */
 
 static char base_dir[64];
@@ -338,15 +339,19 @@ void test_payload_file_boundary_readonly_dir_is_eio_batch_async(void)
 { wp_expect_eio(WP_BATCH, 1, WP_BIG, 0, 256); }
 
 /* Header file boundary: a queue that starts 10 slots before the end of
- * header file 0, with small messages, needs header file 1 first. */
+ * header file 0, with small messages, needs header file 1 first. With a
+ * runtime, the runtime thread creates that file as soon as the writer enters
+ * the last region of file 0. The queue then starts one region earlier, so that
+ * this happens after the directory became read-only: the failure ahead of the
+ * writer must not show before the writer gets there, and then at once. */
 void test_header_file_boundary_readonly_dir_is_eio_single_sync(void)
 { wp_expect_eio(WP_SINGLE, 0, 8, WP_HDR_SI, WP_HDR_FIRST); }
 void test_header_file_boundary_readonly_dir_is_eio_single_async(void)
-{ wp_expect_eio(WP_SINGLE, 1, 8, WP_HDR_SI, WP_HDR_FIRST); }
+{ wp_expect_eio(WP_SINGLE, 1, 8, WP_HDR_SI_ASYNC, WP_HDR_FIRST); }
 void test_header_file_boundary_readonly_dir_is_eio_batch_sync(void)
 { wp_expect_eio(WP_BATCH, 0, 8, WP_HDR_SI, WP_HDR_FIRST); }
 void test_header_file_boundary_readonly_dir_is_eio_batch_async(void)
-{ wp_expect_eio(WP_BATCH, 1, 8, WP_HDR_SI, WP_HDR_FIRST); }
+{ wp_expect_eio(WP_BATCH, 1, 8, WP_HDR_SI_ASYNC, WP_HDR_FIRST); }
 
 /* The other side of the rule: a descriptor limit is transient — still
  * retried until the timeout and reported as MMAPQ_ETIMEDOUT. A guard: it

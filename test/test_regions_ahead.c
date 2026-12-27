@@ -414,10 +414,9 @@ static int asked_since(int from, int rw, int payload, int64_t region)
     return times;
 }
 
-/* A header file exists from the first commit in it on. With two regions ahead
- * its second region is asked for before that, in vain. It must be asked for
- * again from the first region, and not when the writer needs it. Only the
- * first region of a file has to wait for the file. */
+/* The runtime thread creates the next header file when it prepares a region of
+ * it, so the writer waits for none: not for the first region of a file, and not
+ * for the next, which up to 0.2.2 was asked for before the file existed. */
 static void test_a_writer_finds_every_region_ready_across_header_files(void)
 {
     static const struct { int ring, ahead; } rings[] = { { 4, 1 }, { 4, 2 }, { 8, 6 } };
@@ -438,7 +437,7 @@ static void test_a_writer_finds_every_region_ready_across_header_files(void)
                 start_log(0);
                 for (; index < (region + 1) * ENTRIES; index++)
                     TEST_ASSERT_EQUAL_INT64(index, batch ? mmapq_indexed_batch_appender_append_and_commit(ba, "x", 1) : mmapq_indexed_appender_append(a, "x", 1));
-                if (region % 4 != 0) TEST_ASSERT_EQUAL_INT(0, asked_since(0, 1, 0, region));
+                if (region > 0) TEST_ASSERT_EQUAL_INT(0, asked_since(0, 1, 0, region));
             }
             mmapq_test_hook_set_async_map_process_pre(NULL);
             mmapq_indexed_appender_close(a); mmapq_indexed_queue_close(q);

@@ -792,10 +792,12 @@ static void p8_no_progress(int use_async, const char *name)
 
     int nf0 = mmapq_test_hook_c59_header_wrap_not_found_count();
 
-    /* force two floor rejections at the boundary-crossing commit: the
-     * handler creates/EEXISTs header_1 but the re-wrap is rejected again
-     * with a stagnant floor → no-progress → ECORRUPT. */
-    mmapq_test_hook_set_c59_force_floor_reject(2);
+    /* force floor rejections at the boundary-crossing commit: the handler
+     * creates/EEXISTs header_1 but the re-wrap is rejected again with a
+     * stagnant floor → no-progress → ECORRUPT. The first wrap finds no
+     * header_1 without a runtime; a runtime thread has created it, so there
+     * that wrap needs a rejection of its own. */
+    mmapq_test_hook_set_c59_force_floor_reject(use_async ? 3 : 2);
 
     char cap[512]; qpath(name, "stderr.cap", cap, sizeof cap);
     fflush(stderr);
@@ -812,7 +814,7 @@ static void p8_no_progress(int use_async, const char *name)
 
     /* a bug, not a timeout: exactly ECORRUPT, never ETIMEDOUT/-1 */
     TEST_ASSERT_EQUAL_INT64(MMAPQ_ECORRUPT, rc);
-    /* the handler engaged exactly once (the initial genuine NOT_FOUND) */
+    /* the handler engaged exactly once */
     TEST_ASSERT_EQUAL_INT(1,
         mmapq_test_hook_c59_header_wrap_not_found_count() - nf0);
 

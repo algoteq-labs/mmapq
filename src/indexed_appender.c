@@ -854,9 +854,7 @@ static int appender_create_internal(
 
     /* CAND-59 items 2+4: install the commit path's adoption-time floor
      * check on the RW header accessor, before the join's eager wrap. */
-    mmapqi_region_ring_accessor_set_floor_check(a->header_acc,
-                                                commit_header_below_floor,
-                                                a->queue_meta);
+    mmapqi_queue_region_accessor_set_header_floor(a->rw_acc, commit_header_below_floor, a->queue_meta);
 
     /* Create RO accessor for header search fallback */
     rc = mmapqi_queue_region_accessor_create_ro(
@@ -867,9 +865,9 @@ static int appender_create_internal(
         &a->ro_acc);
     if (rc != 0) {
         mmapqi_offset_set_destroy(&a->outstanding);
-        mmapqi_queue_region_accessor_close(a->rw_acc);
+        if (!mmapqi_queue_region_accessor_close_writer(a->rw_acc))
+            mmapqi_queue_meta_close(a->queue_meta);   /* else the runtime thread may still read it */
         mmapqi_appender_meta_close(a->appender_meta);
-        if (a->queue_meta) mmapqi_queue_meta_close(a->queue_meta);
         mmapqi_appender_id_pool_release(a->id_pool, a->appender_id);
         mmapqi_appender_id_pool_close(a->id_pool);
         free(a->directory);
@@ -889,9 +887,9 @@ static int appender_create_internal(
     if (rc != 0) {
         mmapqi_offset_set_destroy(&a->outstanding);
         mmapqi_queue_region_accessor_close(a->ro_acc);
-        mmapqi_queue_region_accessor_close(a->rw_acc);
+        if (!mmapqi_queue_region_accessor_close_writer(a->rw_acc))
+            mmapqi_queue_meta_close(a->queue_meta);   /* else the runtime thread may still read it */
         mmapqi_appender_meta_close(a->appender_meta);
-        if (a->queue_meta) mmapqi_queue_meta_close(a->queue_meta);
         mmapqi_appender_id_pool_release(a->id_pool, a->appender_id);
         mmapqi_appender_id_pool_close(a->id_pool);
         free(a->directory);
@@ -909,9 +907,9 @@ static int appender_create_internal(
         mmapqi_offset_set_destroy(&a->outstanding);
         mmapqi_queue_region_accessor_close(a->walk_acc);
         mmapqi_queue_region_accessor_close(a->ro_acc);
-        mmapqi_queue_region_accessor_close(a->rw_acc);
+        if (!mmapqi_queue_region_accessor_close_writer(a->rw_acc))
+            mmapqi_queue_meta_close(a->queue_meta);   /* else the runtime thread may still read it */
         mmapqi_appender_meta_close(a->appender_meta);
-        if (a->queue_meta) mmapqi_queue_meta_close(a->queue_meta);
         mmapqi_appender_id_pool_release(a->id_pool, a->appender_id);
         mmapqi_appender_id_pool_close(a->id_pool);
         free(a->directory);
@@ -942,9 +940,9 @@ static int appender_create_internal(
         mmapqi_offset_set_destroy(&a->outstanding);
         mmapqi_queue_region_accessor_close(a->walk_acc);
         mmapqi_queue_region_accessor_close(a->ro_acc);
-        mmapqi_queue_region_accessor_close(a->rw_acc);
+        if (!mmapqi_queue_region_accessor_close_writer(a->rw_acc))
+            mmapqi_queue_meta_close(a->queue_meta);   /* else the runtime thread may still read it */
         mmapqi_appender_meta_close(a->appender_meta);
-        if (a->queue_meta) mmapqi_queue_meta_close(a->queue_meta);
         mmapqi_appender_id_pool_release(a->id_pool, a->appender_id);
         mmapqi_appender_id_pool_close(a->id_pool);
         free(a->directory);
@@ -1338,11 +1336,6 @@ void mmapq_indexed_appender_close(MmapqIndexedAppender *a)
         a->appender_meta = NULL;
     }
 
-    if (a->queue_meta != NULL) {
-        mmapqi_queue_meta_close(a->queue_meta);
-        a->queue_meta = NULL;
-    }
-
     if (a->walk_acc != NULL) {
         /* walk_header/walk_payload are owned by walk_acc — no separate close */
         mmapqi_queue_region_accessor_close(a->walk_acc);
@@ -1353,11 +1346,15 @@ void mmapq_indexed_appender_close(MmapqIndexedAppender *a)
 
     int detached = 0;
     if (a->rw_acc != NULL) {
-        /* Both rings, whatever the first returns: each has its own state. */
-        detached |= mmapqi_region_ring_accessor_close_detached(a->header_acc);
-        detached |= mmapqi_region_ring_accessor_close_detached(a->payload_acc);
-        mmapqi_queue_region_accessor_close(a->rw_acc);
+        detached = mmapqi_queue_region_accessor_close_writer(a->rw_acc);
         a->rw_acc = NULL;
+    }
+
+    /* After the rings: their runtime thread reads start_index before it creates
+     * a header file. A thread that could not be stopped may still do so: leak. */
+    if (a->queue_meta != NULL) {
+        if (!detached) mmapqi_queue_meta_close(a->queue_meta);
+        a->queue_meta = NULL;
     }
 
     if (a->ro_acc != NULL) {

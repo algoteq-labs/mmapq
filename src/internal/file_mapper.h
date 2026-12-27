@@ -193,6 +193,17 @@ int mmapqi_file_mapper_rolled_create(
 int mmapqi_file_mapper_rolled_create_file(FileMapper *self, int64_t position);
 
 /**
+ * Let map() create a missing file of a no_create rolled mapper, with the call
+ * above, unless below_floor(ctx, position) says that the file may have been
+ * archived and deleted: then map() returns FILE_MAPPER_FILE_NOT_FOUND as
+ * before. For a mapper whose map() runs on a runtime thread, so that the
+ * writer does not wait for a new file. Set before the first map(); ctx must
+ * live until that thread has let go of the mapper.
+ */
+void mmapqi_file_mapper_rolled_create_missing(
+    FileMapper *self, int (*below_floor)(void *ctx, int64_t position), void *ctx);
+
+/**
  * Destroy a FileMapper and free all associated memory.
  *
  * Calls close() then frees the FileMapper struct and its impl.
