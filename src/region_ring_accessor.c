@@ -98,10 +98,9 @@ static WrapResult ring_accessor_wrap(RegionAccessor *self, int64_t position, Buf
     RingAccessorImpl *impl = (RingAccessorImpl *)self->impl;
 
     int64_t absolute_index = position >> impl->shift_for_region_size;
-    int     ring_slot      = (int)(absolute_index & impl->regions_length_mask);
-
-    mmapqi_region_ring_set_wanted(impl->ring, absolute_index, impl->current_absolute_index > absolute_index);
-    WrapResult result = region_wrap(impl->ring->regions[ring_slot], position, buffer);
+    /* A writer that steps back goes on forwards at once. */
+    int     backward       = impl->current_absolute_index > absolute_index && !impl->forward_only;
+    WrapResult result = mmapqi_region_ring_wrap(impl->ring, absolute_index, position, backward, buffer);
 
     if (result == WRAP_SUCCESS) {
         /* CAND-59 items 2+4: the adoption-time floor check. Every adoption
@@ -212,10 +211,7 @@ static WrapResult ring_accessor_wrap_no_premap(RegionAccessor *self, int64_t pos
     RingAccessorImpl *impl = (RingAccessorImpl *)self->impl;
 
     int64_t absolute_index = position >> impl->shift_for_region_size;
-    int     ring_slot      = (int)(absolute_index & impl->regions_length_mask);
-
-    mmapqi_region_ring_set_wanted(impl->ring, absolute_index, 0);
-    WrapResult result = region_wrap_no_premap(impl->ring->regions[ring_slot], position, buffer);
+    WrapResult result = mmapqi_region_ring_wrap(impl->ring, absolute_index, position, 0, buffer);
     if (result == WRAP_SUCCESS) {
         self->active_address = buffer->data;
         self->active_base    = position;

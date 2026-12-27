@@ -199,7 +199,7 @@ shifted by the re-touch state and async_retouch, sites unchanged.)
 
 ### region_ring_accessor.c — 6 (all I)
 
-Lines 94-95, 169, 208-209, 235. Internal dispatch null checks. (CAND-59:
+Lines 94-95, 168, 207-208, 231. Internal dispatch null checks. (CAND-59:
 the floor-check setter's `acc` NULL check is new at :158 — `acc` is the
 accessor passed by the appender at create, not caller input; the wrap and
 close sites shifted below it. 0.3.0 re-touch: shifted by the two

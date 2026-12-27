@@ -125,7 +125,7 @@ typedef struct {
     int64_t          retouch_last;
     uint64_t         retouch_last_ns;
     /* The caller's region (absolute index * 2, + 1 when it goes backwards). */
-    _Atomic int64_t  wanted;
+    _Atomic int64_t  caller_at;
 } AsyncMappingImpl;
 
 /* ── Re-touch ────────────────────────────────────────────────────────────────
@@ -204,8 +204,8 @@ static int async_mapping_execute(MmapqExecutable *self)
      * other rings of the runtime get their turn. */
     for (int i = 0; i < impl->ring_size && work < impl->ring_size; i++) {
         /* relaxed: a hint; process_request synchronises on the region's state */
-        int64_t wanted = atomic_load_explicit(&impl->wanted, memory_order_relaxed);
-        int64_t slot   = (wanted >> 1) + ((wanted & 1) ? -(int64_t)i : (int64_t)i);
+        int64_t at   = atomic_load_explicit(&impl->caller_at, memory_order_relaxed);
+        int64_t slot = (at >> 1) + ((at & 1) ? -(int64_t)i : (int64_t)i);
         if (mmapqi_region_async_process_request(impl->regions[slot & (impl->ring_size - 1)])) {
             work++;
             i = -1;
@@ -446,11 +446,14 @@ static void async_ring_close(RegionRing *self)
     file_mapper_close(impl->file_mapper);
 }
 
-void mmapqi_region_ring_set_wanted(RegionRing *ring, int64_t absolute_index, int backward)
+WrapResult mmapqi_region_ring_wrap(RegionRing *ring, int64_t absolute_index, int64_t position,
+                                   int backward, Buffer *buffer)
 {
-    if (!ring->is_async) return;
-    AsyncMappingImpl *m = ((AsyncRingImpl *)ring->impl)->mapping_impl;
-    atomic_store_explicit(&m->wanted, absolute_index * 2 + (backward ? 1 : 0), memory_order_relaxed);
+    if (ring->is_async) {
+        AsyncMappingImpl *m = ((AsyncRingImpl *)ring->impl)->mapping_impl;
+        atomic_store_explicit(&m->caller_at, absolute_index * 2 + (backward ? 1 : 0), memory_order_relaxed);
+    }
+    return region_wrap(ring->regions[absolute_index & (ring->ring_size - 1)], position, buffer);
 }
 
 void mmapqi_region_ring_set_retouch(RegionRing *ring, const _Atomic int64_t *frontier,
