@@ -77,6 +77,13 @@ access to previously archived entries after checking that every file they
 need still exists, and only ever lowers lanes' boundaries. Undo is
 possible only while the files it needs still exist.
 
+A reclaimed file must not be put back while any process has the queue open:
+a writer or a reader can still have the deleted file open, or an empty one a
+stalled writer created again under its name, and commits made through it are
+lost without an error. Close every appender, poller, reader and archiver, put
+back complete copies of all the files the entries need, open the queue again,
+then undo.
+
 ## Reclamation: mark → `reclaim_files()`
 
 `archivable_files()` (holding `archive.lock` shared, so it never observes

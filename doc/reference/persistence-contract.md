@@ -41,6 +41,11 @@ They do not provide power-loss-durable commit acknowledgments.
   deletion wait: the commit-intent protocol never lists a file a stalled —
   or stopped — commit is about to publish into.)
   See `../design/archiving-design.md`.
+- Files that were deleted this way can be put back only while nothing runs on
+  the queue, as for a copy (next point): every process that has it open must
+  close it first. Put back complete copies of every file the entries need,
+  then undo the archive. On a queue in use this is not supported, and commits
+  can be lost without an error.
 - A queue directory can be copied (`cp -a`, `rsync -a`, a filesystem
   snapshot) while nothing runs on it — every appender, poller, reader and
   archiver closed, or its process gone. The copy is a queue of its own,

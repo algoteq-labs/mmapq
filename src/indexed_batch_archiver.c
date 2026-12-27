@@ -78,6 +78,23 @@ static QueueMeta *ro_init(MmapqIndexedBatchArchiver *a)
     return a->ro_meta;
 }
 
+/* Before an undo: close the queue's files and open them again by name. A
+ * reclaimed file can still be open or mapped here, so its headers would be
+ * read as if it were there. NULL as from ro_init. */
+static QueueMeta *ro_reopen(MmapqIndexedBatchArchiver *a)
+{
+    for (int i = 0; i < MAX_APPENDERS; i++) {          /* they read through ro_acc */
+        free(a->iterators[i]);
+        a->iterators[i] = NULL;
+    }
+    mmapqi_queue_region_accessor_close(a->ro_acc);
+    mmapqi_queue_meta_close(a->ro_meta);
+    a->ro_acc     = NULL;
+    a->header_acc = NULL;
+    a->ro_meta    = NULL;
+    return ro_init(a);
+}
+
 /* Note: start_index arg is only used when creating a brand-new meta file.
  * Since the meta already exists when rw_meta_open() is called, all fields
  * are adopted from disk; the passed value is ignored.
@@ -410,6 +427,7 @@ static int archive_up_to_index_locked(MmapqIndexedBatchArchiver *a, int64_t inde
 
     } else {
         /* ── Backward archiving (undo) ─────────────────────────────────── */
+        if (ro_reopen(a) == NULL) return a->meta_init_rc;
 
         /* Collect file indices using O(1) bitsets — no heap allocation needed.
          * ~128 KB stack allocation (256 * 512 byte FileIndexSet + 256 * 8 byte positions).

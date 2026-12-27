@@ -81,6 +81,19 @@ static QueueMeta *ro_init(MmapqIndexedArchiver *a)
     return a->ro_meta;
 }
 
+/* Before an undo: close the queue's files and open them again by name. A
+ * reclaimed file can still be open or mapped here, so its headers would be
+ * read as if it were there. NULL as from ro_init. */
+static QueueMeta *ro_reopen(MmapqIndexedArchiver *a)
+{
+    mmapqi_queue_region_accessor_close(a->ro_acc);
+    mmapqi_queue_meta_close(a->ro_meta);
+    a->ro_acc     = NULL;
+    a->header_acc = NULL;
+    a->ro_meta    = NULL;
+    return ro_init(a);
+}
+
 /* Note: rw_meta is opened with the current on-disk values — the start_index
  * argument is only used when creating a brand-new file (st.st_size == 0).
  * Since the meta file already exists by the time rw_meta() is called,
@@ -412,6 +425,7 @@ static int archive_up_to_index_locked(MmapqIndexedArchiver *a, int64_t index)
 
     } else {
         /* ── Backward archiving (undo) ─────────────────────────────────── */
+        if (ro_reopen(a) == NULL) return a->meta_init_rc;
 
         /* Contiguous index range per header file — holds because
          * max_file_size is a multiple of the transposed header block

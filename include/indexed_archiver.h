@@ -46,7 +46,9 @@
  *   Forward (index > current start_index): mark entries as archived.
  *   Backward / undo (index < current start_index): restore access to
  *   previously archived entries — only possible if the files covering
- *   those entries have not been deleted.
+ *   those entries have not been deleted. Deleted files can be put back
+ *   only while no process has the queue open; on a queue in use, commits
+ *   can be lost without an error (doc/reference/persistence-contract.md).
  *
  * Thread-confined: not safe for concurrent access.
  *

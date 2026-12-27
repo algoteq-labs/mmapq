@@ -1,4 +1,5 @@
 #include "unity.h"
+#include "mmapq.h"
 #include "indexed_archiver.h"
 #include "indexed_queue.h"
 #include "indexed_appender.h"
@@ -3610,6 +3611,89 @@ void test_r2_print_summary_parses_names_as_listing(void)
     mmapq_indexed_archiver_close(arch);
 }
 
+/* ── An undo reads the files that are there now ──────────────────────────── */
+
+#define UNDO_Q "undo_q"
+#define UNDO_FIRST 8192            /* the first index of header_1 */
+
+static void undo_clean(void)
+{
+    char c[1200];
+    snprintf(c, sizeof c, "rm -rf '%s/%s' '%s/undo_kept'", DIR, UNDO_Q, DIR);
+    TEST_ASSERT_EQUAL_INT(0, system(c));
+}
+
+static void undo_sh(const char *cmd)
+{
+    char c[1200];
+    snprintf(c, sizeof c, "cd '%s/%s' && %s", DIR, UNDO_Q, cmd);
+    TEST_ASSERT_EQUAL_INT(0, system(c));
+}
+
+static MmapqNextMove undo_count(int64_t i, uint8_t id, const void *d, int32_t l, void *c)
+{ (void)i; (void)id; (void)d; (void)l; ++*(int64_t *)c; return MMAPQ_NEXT_ADVANCE; }
+
+/* header_0 and header_1 are full and reclaimed; the archive ends in header_2.
+ * Copies of the two are in ../undo_kept. */
+static void undo_queue_with_reclaimed_headers(MmapqIndexedArchiver **arch)
+{
+    MmapqIndexedQueue *q = NULL; MmapqIndexedAppender *a = NULL;
+    undo_clean();
+    TEST_ASSERT_EQUAL_INT(0, mmapq_indexed_queue_create(DIR, UNDO_Q, 32768, 4, 0, 65536, 0, 1000000000, 1, NULL, NULL, &q));
+    TEST_ASSERT_EQUAL_INT(0, mmapq_indexed_queue_create_appender(q, &a));
+    for (int64_t i = 0; i <= 2 * UNDO_FIRST; i++) TEST_ASSERT_EQUAL_INT64(i, mmapq_indexed_appender_append(a, "a", 1));
+    mmapq_indexed_appender_close(a);
+    TEST_ASSERT_EQUAL_INT(0, mmapq_indexed_queue_create_archiver(q, arch));
+    mmapq_indexed_queue_close(q);
+    TEST_ASSERT_EQUAL_INT(0, mmapq_indexed_archiver_archive_up_to_index(*arch, 2 * UNDO_FIRST + 1));
+    undo_sh("mkdir ../undo_kept && cp header_* payload_* ../undo_kept");
+    char *paths[64];
+    int n = mmapq_indexed_archiver_archivable_files(*arch, paths, 64);
+    TEST_ASSERT_GREATER_THAN_INT(1, n);
+    TEST_ASSERT_EQUAL_INT(n, mmapq_indexed_archiver_reclaim_files(*arch, paths, n));
+    for (int k = 0; k < n; k++) free(paths[k]);
+    undo_sh("test ! -e header_0 && test ! -e header_1");
+}
+
+/* The archiver that archived still has header_1 open. Before UNDO-STALE-MAP-01
+ * it read the deleted file and lowered start_index onto the empty one. */
+void test_undo_onto_an_empty_header_file_is_refused(void)
+{
+    MmapqIndexedArchiver *arch = NULL;
+    undo_queue_with_reclaimed_headers(&arch);
+    undo_sh("cp -n ../undo_kept/payload_* . && : > header_1");
+    TEST_ASSERT_NOT_EQUAL_INT(0, mmapq_indexed_archiver_archive_up_to_index(arch, UNDO_FIRST));
+    TEST_ASSERT_EQUAL_INT64(2 * UNDO_FIRST + 1, mmapq_indexed_archiver_start_index(arch));
+    /* The same archiver goes on: with the real files there the undo succeeds. */
+    undo_sh("cp ../undo_kept/header_1 tmp && mv tmp header_1");
+    TEST_ASSERT_EQUAL_INT(0, mmapq_indexed_archiver_archive_up_to_index(arch, UNDO_FIRST));
+    TEST_ASSERT_EQUAL_INT64(UNDO_FIRST, mmapq_indexed_archiver_start_index(arch));
+    mmapq_indexed_archiver_close(arch);
+    undo_clean();
+}
+
+/* The documented way to put reclaimed files back: with everything closed. */
+void test_reclaimed_files_put_back_while_the_queue_is_closed(void)
+{
+    MmapqIndexedArchiver *arch = NULL; MmapqIndexedQueue *q = NULL;
+    MmapqIndexedAppender *a = NULL; MmapqIndexedPoller *p = NULL;
+    undo_queue_with_reclaimed_headers(&arch);
+    mmapq_indexed_archiver_close(arch);
+    undo_sh("cp ../undo_kept/* .");
+    TEST_ASSERT_EQUAL_INT(0, mmapq_indexed_queue_create(DIR, UNDO_Q, 32768, 4, 0, 65536, 0, 1000000000, 1, NULL, NULL, &q));
+    TEST_ASSERT_EQUAL_INT(0, mmapq_indexed_queue_create_archiver(q, &arch));
+    TEST_ASSERT_EQUAL_INT(0, mmapq_indexed_archiver_archive_up_to_index(arch, 0));
+    TEST_ASSERT_EQUAL_INT(0, mmapq_indexed_queue_create_appender(q, &a));
+    TEST_ASSERT_EQUAL_INT64(2 * UNDO_FIRST + 1, mmapq_indexed_appender_append(a, "b", 1));
+    TEST_ASSERT_EQUAL_INT(0, mmapq_indexed_queue_create_poller(q, &p));
+    int64_t n = 0;
+    while (mmapq_indexed_poller_poll(p, undo_count, &n) == MMAPQ_POLL_ADVANCED) { }
+    TEST_ASSERT_EQUAL_INT64(2 * UNDO_FIRST + 2, n);
+    mmapq_indexed_poller_close(p); mmapq_indexed_appender_close(a);
+    mmapq_indexed_archiver_close(arch); mmapq_indexed_queue_close(q);
+    undo_clean();
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -3694,5 +3778,7 @@ int main(void)
     RUN_TEST(test_r2_last_index_after_full_archive);
     RUN_TEST(test_r2_archiver_final_errors_repeat);
     RUN_TEST(test_r2_print_summary_parses_names_as_listing);
+    RUN_TEST(test_undo_onto_an_empty_header_file_is_refused);
+    RUN_TEST(test_reclaimed_files_put_back_while_the_queue_is_closed);
     return UNITY_END();
 }

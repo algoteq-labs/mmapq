@@ -42,7 +42,9 @@
  * Archiving can move in two directions:
  *   Forward (index > current start_index): mark batches as archived.
  *   Backward / undo (index < current start_index): restore access —
- *   only possible if the files covering those batches still exist.
+ *   only possible if the files covering those batches still exist. Deleted
+ *   files can be put back only while no process has the queue open (see
+ *   indexed_archiver.h).
  *
  * Thread-confined: not safe for concurrent access.
  *

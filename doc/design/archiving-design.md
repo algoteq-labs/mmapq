@@ -190,7 +190,9 @@ Deleting files: the listing cap protects its file).
 Under the exclusive lock, undo checks that every header and payload file
 the restored entries need still exists, then lowers each appender's
 `start_offset` to the lowest restored payload position if that is lower.
-It never raises it.
+It never raises it. The archiver closes its files and opens them again before
+it reads: a reclaimed file it still had open would otherwise be read as if it
+were there.
 
 ## Appender join
 
@@ -274,7 +276,8 @@ dies after publishing its header (single-message and deferred batch
 commits alike).
 
 Never truncate or rewrite a mapped file (see `../reference/persistence-contract.md`).
-Undo is possible only while the files it needs still exist.
+Undo is possible only while the files it needs still exist. Reclaimed files are
+put back only while nothing has the queue open (persistence contract).
 
 ## Concurrency summary
 
