@@ -832,6 +832,13 @@ static void consumer_main(RShared *sh, int n, int cpu, int mapper_cpu, int use_s
     uint32_t *t1 = malloc(sizeof(uint32_t) * (size_t)total_measured);
     uint32_t *t2 = malloc(sizeof(uint32_t) * (size_t)total_measured);
     if (!c.lat || !c.lag || !c.who || !c.stp || !t1 || !t2) rfail(sh, "consumer", "malloc", ENOMEM);
+    /* Touch the arrays now. The first touch of new memory while measuring makes
+     * the kernel hand out pages in batches of up to 2,016, and each of those
+     * held the consumer up for 80 to 190 us: every 825,754 messages. */
+    memset(c.lat, 0, sizeof(uint32_t) * (size_t)total_measured);
+    memset(c.lag, 0, sizeof(uint32_t) * (size_t)total_measured);
+    memset(c.who, 0, (size_t)total_measured);
+    memset(c.stp, 0, (size_t)total_measured);
 
     atomic_fetch_add(&sh->ready, 1);
     while (!atomic_load(&sh->go))
