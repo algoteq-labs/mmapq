@@ -2,6 +2,7 @@
 #define PLATFORM_INTERNAL_H
 
 #include <errno.h>
+#include <stdatomic.h>
 #include <stddef.h>
 #include <unistd.h>
 #include <sys/mman.h>
@@ -50,17 +51,21 @@ static inline int populate_write(void *addr, size_t length)
 
 /**
  * page_size — OS memory page size in bytes (cached after first call).
+ * The cache is atomic because threads may make the first call together; relaxed,
+ * because all of them store the same value and nothing else is published by it.
  *
  * Linux: typically 4096 bytes.
  * All mmap region sizes must be multiples of this value.
  */
 static inline long page_size(void)
 {
-    static long cached = 0;
-    if (__builtin_expect(cached == 0, 0)) {
-        cached = sysconf(_SC_PAGESIZE);
+    static _Atomic long cached = 0;
+    long size = atomic_load_explicit(&cached, memory_order_relaxed);
+    if (__builtin_expect(size == 0, 0)) {
+        size = sysconf(_SC_PAGESIZE);
+        atomic_store_explicit(&cached, size, memory_order_relaxed);
     }
-    return cached;
+    return size;
 }
 
 /**

@@ -1,10 +1,13 @@
 #include "unity.h"
 #include "internal/fixed_size_region.h"
 #include "internal/file_initialiser.h"
+#include "internal/platform_internal.h"
 #include "mmap_platform.h"
 
 #include <errno.h>
+#include <pthread.h>
 #include <signal.h>
+#include <stdatomic.h>
 #include <string.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
@@ -138,6 +141,29 @@ void test_short_write_of_the_contents_is_reported(void)
     mmapqi_fixed_size_region_destroy(region);
 }
 
+static atomic_int page_size_callers;
+static void *first_page_size(void *arg)
+{
+    (void)arg;
+    /* relaxed: the threads meet without ordering their first calls */
+    atomic_fetch_add_explicit(&page_size_callers, 1, memory_order_relaxed);
+    while (atomic_load_explicit(&page_size_callers, memory_order_relaxed) < 2) { }
+    return (void *)page_size();
+}
+
+/* PAGE-SIZE-RACE-01: threads may make the first call together (writers that
+ * open at the same moment). The cached value was a plain long: a data race,
+ * which ThreadSanitizer reports here. Each file that uses page_size() has its
+ * own cache; this one's is first used here. */
+void test_first_page_size_calls_do_not_race(void)
+{
+    pthread_t t[2];
+    void *size[2];
+    for (int i = 0; i < 2; i++) TEST_ASSERT_EQUAL_INT(0, pthread_create(&t[i], NULL, first_page_size, NULL));
+    for (int i = 0; i < 2; i++) TEST_ASSERT_EQUAL_INT(0, pthread_join(t[i], &size[i]));
+    for (int i = 0; i < 2; i++) TEST_ASSERT_EQUAL_INT64(sysconf(_SC_PAGESIZE), (int64_t)size[i]);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -146,5 +172,6 @@ int main(void)
     RUN_TEST(test_failed_zero_write_is_reported);
     RUN_TEST(test_new_file_gets_its_contents);
     RUN_TEST(test_short_write_of_the_contents_is_reported);
+    RUN_TEST(test_first_page_size_calls_do_not_race);
     return UNITY_END();
 }
