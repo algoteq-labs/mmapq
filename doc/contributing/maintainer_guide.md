@@ -202,7 +202,7 @@ in suite order either way. Suites use fixed paths under `/tmp`: every suite
 must use its own names (no path may be shared between two suites), and only
 one `test.sh` may run at a time on a machine. A suite that runs in the
 normal and the release loop uses the same paths in both, so those two runs
-never overlap; `test_crash_composition`, the longest suite, uses a
+never overlap; `test_crash_composition` uses a
 per-process directory (`/tmp/mmapq_cc_<pid>`) so that its two runs can. A
 run killed before it cleans up leaves that directory behind; the suite's next
 run removes the directories of processes that no longer exist.

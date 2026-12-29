@@ -343,8 +343,8 @@ run_ids_integration() {
 # order, as before. Different suites never share a path under /tmp (checked
 # by tracing every suite's file system calls), but a suite uses the SAME
 # paths in both loops, so a suite's normal and release runs must not
-# overlap. The exception is test_crash_composition, which takes most of
-# the time and uses a per-process directory: both of its runs start first,
+# overlap. The exception is test_crash_composition, which uses a
+# per-process directory: both of its runs start first,
 # in pool 1 with the other normal-loop suites; pool 2 then runs the other
 # release-loop suites. test_region_ring runs last, by itself: it counts page
 # faults, and other suites' disk and processor load would raise the count.

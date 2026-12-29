@@ -267,13 +267,13 @@ static void cc_fork_kill(CcChildFn fn)
         pid_t r = waitpid(pid, &st, WNOHANG);
         if (r == pid) break;
         TEST_ASSERT_EQUAL_INT(0, r);
-        if (++waited > 200) {   /* 200 x 50 ms = 10 s bound */
+        if (++waited > 10000) {  /* 10,000 x 1 ms = 10 s bound */
             kill(pid, SIGKILL);
             waitpid(pid, &st, 0);
             TEST_FAIL_MESSAGE("cc: child did not die at its kill point");
         }
         struct pollfd pfd = { .fd = -1 };
-        poll(&pfd, 0, 50);
+        poll(&pfd, 0, 1);
     }
     cc_reset_id_pool();         /* the kill leaked the appender-id bit */
     if (!(WIFSIGNALED(st) && WTERMSIG(st) == SIGKILL)) {
