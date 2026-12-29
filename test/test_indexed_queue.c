@@ -459,6 +459,81 @@ void test_poller_move_to_end(void)
     mmapq_indexed_poller_close(p);
 }
 
+/* MOVE-TO-END-01: move_to_end never moves the cursor back. At the end the
+ * search finds nothing at the cursor, and that was taken for an empty queue:
+ * everything from start_index on was delivered again. The same for a header
+ * read that times out: the cursor may stop short of the end, not before
+ * itself. */
+void test_poller_move_to_end_never_moves_back(void)
+{
+    char rm[256];
+    snprintf(rm, sizeof(rm), "rm -rf %s/%s", DIR, "mmap_test_iq_m2e");
+    int src = system(rm); (void)src;
+
+    MmapqIndexedQueue *q2 = NULL;
+    TEST_ASSERT_EQUAL_INT(0, mmapq_indexed_queue_create(
+        DIR, "mmap_test_iq_m2e", 65536, 4, 1, 65536LL * 16, 0, TIMEOUT_NS, 1, rt, rt, &q2));
+    MmapqIndexedAppender *a = NULL;
+    TEST_ASSERT_EQUAL_INT(0, mmapq_indexed_queue_create_appender(q2, &a));
+    MmapqIndexedPoller *p = NULL;
+    TEST_ASSERT_EQUAL_INT(0, mmapq_indexed_queue_create_poller(q2, &p));
+    PollCapture cap = { .directive = MMAPQ_NEXT_ADVANCE };
+
+    /* an empty queue */
+    TEST_ASSERT_EQUAL_INT(1, mmapq_indexed_poller_move_to_end(p));
+    TEST_ASSERT_EQUAL_INT64(0, mmapq_indexed_poller_current_index(p));
+
+    for (int i = 0; i < 5; i++)
+        TEST_ASSERT_EQUAL_INT64(i, mmapq_indexed_appender_append(a, "x", 1));
+
+    /* polled to the end, then twice more: it stays */
+    for (int i = 0; i < 5; i++)
+        TEST_ASSERT_EQUAL_INT(MMAPQ_POLL_ADVANCED, mmapq_indexed_poller_poll(p, capture_handler, &cap));
+    for (int i = 0; i < 2; i++) {
+        TEST_ASSERT_EQUAL_INT(1, mmapq_indexed_poller_move_to_end(p));
+        TEST_ASSERT_EQUAL_INT64(5, mmapq_indexed_poller_current_index(p));
+    }
+    TEST_ASSERT_EQUAL_INT(MMAPQ_POLL_END_OF_STREAM, mmapq_indexed_poller_poll(p, capture_handler, &cap));
+    TEST_ASSERT_EQUAL_INT(5, cap.call_count);
+
+    /* the next entry is delivered, once */
+    TEST_ASSERT_EQUAL_INT64(5, mmapq_indexed_appender_append(a, "y", 1));
+    TEST_ASSERT_EQUAL_INT(MMAPQ_POLL_ADVANCED, mmapq_indexed_poller_poll(p, capture_handler, &cap));
+    TEST_ASSERT_EQUAL_INT64(5, cap.index);
+
+#ifdef MMAPQ_TEST_HOOKS
+    /* a timeout in the middle: the cursor stays where it is */
+    TEST_ASSERT_EQUAL_INT(1, mmapq_indexed_poller_move_to_index(p, 3));
+    mmapq_test_hook_header_wrap_inject(WRAP_MAP_TIMED_OUT);
+    int moved = mmapq_indexed_poller_move_to_end(p);
+    mmapq_test_hook_header_wrap_inject(0);
+    TEST_ASSERT_EQUAL_INT(1, moved);
+    TEST_ASSERT_EQUAL_INT64(3, mmapq_indexed_poller_current_index(p));
+    TEST_ASSERT_EQUAL_INT(1, mmapq_indexed_poller_move_to_end(p));
+    TEST_ASSERT_EQUAL_INT64(6, mmapq_indexed_poller_current_index(p));
+#endif
+
+    /* everything archived: a cursor at the end stays, one below it is moved up */
+    MmapqIndexedArchiver *ar = NULL;
+    TEST_ASSERT_EQUAL_INT(0, mmapq_indexed_archiver_create(DIR, "mmap_test_iq_m2e", 4, rt, &ar));
+    TEST_ASSERT_EQUAL_INT(1, mmapq_indexed_poller_move_to_index(p, 6));
+    MmapqIndexedPoller *behind = NULL;
+    TEST_ASSERT_EQUAL_INT(0, mmapq_indexed_queue_create_poller(q2, &behind));
+    TEST_ASSERT_EQUAL_INT(1, mmapq_indexed_poller_move_to_index(behind, 2));
+    TEST_ASSERT_EQUAL_INT(0, mmapq_indexed_archiver_archive_up_to_index(ar, 6));
+    TEST_ASSERT_EQUAL_INT(1, mmapq_indexed_poller_move_to_end(p));
+    TEST_ASSERT_EQUAL_INT64(6, mmapq_indexed_poller_current_index(p));
+    TEST_ASSERT_EQUAL_INT(1, mmapq_indexed_poller_move_to_end(behind));
+    TEST_ASSERT_EQUAL_INT64(6, mmapq_indexed_poller_current_index(behind));
+
+    mmapq_indexed_archiver_close(ar);
+    mmapq_indexed_poller_close(behind);
+    mmapq_indexed_poller_close(p);
+    mmapq_indexed_appender_close(a);
+    mmapq_indexed_queue_close(q2);
+    src = system(rm); (void)src;
+}
+
 void test_poller_move_to_start(void)
 {
     MmapqIndexedAppender *a = NULL;
@@ -4389,6 +4464,7 @@ int main(void)
     RUN_TEST(test_reader_read_first_and_last);
 
     RUN_TEST(test_poller_move_to_end);
+    RUN_TEST(test_poller_move_to_end_never_moves_back);
     RUN_TEST(test_poller_move_to_start);
     RUN_TEST(test_poller_move_to_index);
     RUN_TEST(test_poller_move_to_index_far_ahead_keeps_accessor_usable);

@@ -146,7 +146,8 @@ int mmapq_indexed_batch_poller_move_to_index(MmapqIndexedBatchPoller *p, int64_t
  * Move the cursor to one past the last committed batch.
  *
  * Subsequent poll() calls will return MMAPQ_POLL_END_OF_STREAM until a new
- * batch is appended.
+ * batch is appended. A cursor that is already there stays: the call never
+ * moves it back.
  *
  * Returns: 1; 0 if p is NULL. A mapping timeout does not abort:
  * see move_to_index.

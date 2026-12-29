@@ -3234,6 +3234,81 @@ void test_batch_poller_move_to_end_waits_at_frontier(void)
     mmapq_indexed_batch_poller_close(p);
 }
 
+/* MOVE-TO-END-01: move_to_end never moves the cursor back. At the end the
+ * search finds nothing at the cursor, and that was taken for an empty queue:
+ * everything from start_index on was delivered again. The same for a header
+ * read that times out: the cursor may stop short of the end, not before
+ * itself. */
+void test_batch_poller_move_to_end_never_moves_back(void)
+{
+    char rm[256];
+    snprintf(rm, sizeof(rm), "rm -rf %s/%s", DIR, "mmap_test_ibq_m2e");
+    int src = system(rm); (void)src;
+
+    MmapqIndexedBatchQueue *q2 = NULL;
+    TEST_ASSERT_EQUAL_INT(0, mmapq_indexed_batch_queue_create(
+        DIR, "mmap_test_ibq_m2e", 65536, 4, 1, 65536LL * 16, 0, TIMEOUT, 1, rt, rt, &q2));
+    MmapqIndexedBatchAppender *a = NULL;
+    TEST_ASSERT_EQUAL_INT(0, mmapq_indexed_batch_queue_create_appender(q2, &a));
+    MmapqIndexedBatchPoller *p = NULL;
+    TEST_ASSERT_EQUAL_INT(0, mmapq_indexed_batch_queue_create_poller(q2, &p));
+    BatchPollCapture cap = { .directive = MMAPQ_NEXT_ADVANCE };
+
+    /* an empty queue */
+    TEST_ASSERT_EQUAL_INT(1, mmapq_indexed_batch_poller_move_to_end(p));
+    TEST_ASSERT_EQUAL_INT64(0, mmapq_indexed_batch_poller_current_batch_index(p));
+
+    for (int i = 0; i < 5; i++)
+        TEST_ASSERT_EQUAL_INT64(i, mmapq_indexed_batch_appender_append_and_commit(a, "x", 1));
+
+    /* polled to the end, then twice more: it stays */
+    for (int i = 0; i < 5; i++)
+        TEST_ASSERT_EQUAL_INT(MMAPQ_POLL_ADVANCED, mmapq_indexed_batch_poller_poll(p, capture_handler, &cap));
+    for (int i = 0; i < 2; i++) {
+        TEST_ASSERT_EQUAL_INT(1, mmapq_indexed_batch_poller_move_to_end(p));
+        TEST_ASSERT_EQUAL_INT64(5, mmapq_indexed_batch_poller_current_batch_index(p));
+    }
+    TEST_ASSERT_EQUAL_INT(MMAPQ_POLL_END_OF_STREAM, mmapq_indexed_batch_poller_poll(p, capture_handler, &cap));
+    TEST_ASSERT_EQUAL_INT(5, cap.call_count);
+
+    /* the next entry is delivered, once */
+    TEST_ASSERT_EQUAL_INT64(5, mmapq_indexed_batch_appender_append_and_commit(a, "y", 1));
+    TEST_ASSERT_EQUAL_INT(MMAPQ_POLL_ADVANCED, mmapq_indexed_batch_poller_poll(p, capture_handler, &cap));
+    TEST_ASSERT_EQUAL_INT64(5, cap.captured_batch_index);
+
+#ifdef MMAPQ_TEST_HOOKS
+    /* a timeout in the middle: the cursor stays where it is */
+    TEST_ASSERT_EQUAL_INT(1, mmapq_indexed_batch_poller_move_to_index(p, 3));
+    mmapq_test_hook_header_wrap_inject(WRAP_MAP_TIMED_OUT);
+    int moved = mmapq_indexed_batch_poller_move_to_end(p);
+    mmapq_test_hook_header_wrap_inject(0);
+    TEST_ASSERT_EQUAL_INT(1, moved);
+    TEST_ASSERT_EQUAL_INT64(3, mmapq_indexed_batch_poller_current_batch_index(p));
+    TEST_ASSERT_EQUAL_INT(1, mmapq_indexed_batch_poller_move_to_end(p));
+    TEST_ASSERT_EQUAL_INT64(6, mmapq_indexed_batch_poller_current_batch_index(p));
+#endif
+
+    /* everything archived: a cursor at the end stays, one below it is moved up */
+    MmapqIndexedBatchArchiver *ar = NULL;
+    TEST_ASSERT_EQUAL_INT(0, mmapq_indexed_batch_archiver_create(DIR, "mmap_test_ibq_m2e", 4, rt, &ar));
+    TEST_ASSERT_EQUAL_INT(1, mmapq_indexed_batch_poller_move_to_index(p, 6));
+    MmapqIndexedBatchPoller *behind = NULL;
+    TEST_ASSERT_EQUAL_INT(0, mmapq_indexed_batch_queue_create_poller(q2, &behind));
+    TEST_ASSERT_EQUAL_INT(1, mmapq_indexed_batch_poller_move_to_index(behind, 2));
+    TEST_ASSERT_EQUAL_INT(0, mmapq_indexed_batch_archiver_archive_up_to_index(ar, 6));
+    TEST_ASSERT_EQUAL_INT(1, mmapq_indexed_batch_poller_move_to_end(p));
+    TEST_ASSERT_EQUAL_INT64(6, mmapq_indexed_batch_poller_current_batch_index(p));
+    TEST_ASSERT_EQUAL_INT(1, mmapq_indexed_batch_poller_move_to_end(behind));
+    TEST_ASSERT_EQUAL_INT64(6, mmapq_indexed_batch_poller_current_batch_index(behind));
+
+    mmapq_indexed_batch_archiver_close(ar);
+    mmapq_indexed_batch_poller_close(behind);
+    mmapq_indexed_batch_poller_close(p);
+    mmapq_indexed_batch_appender_close(a);
+    mmapq_indexed_batch_queue_close(q2);
+    src = system(rm); (void)src;
+}
+
 /* indexed_batch_appender.h:373-388 — append_remaining_from: "Append all
  * remaining messages from a MmapqBatchPayloadIterator into this batch...
  * If any individual message exceeds the destination queue's region_size,
@@ -3771,6 +3846,7 @@ int main(void)
     RUN_TEST(test_batch_poller_move_to_start_delivers_batch_zero);
     RUN_TEST(test_batch_poller_move_to_start_after_archive_delivers_batch_k);
     RUN_TEST(test_batch_poller_move_to_end_waits_at_frontier);
+    RUN_TEST(test_batch_poller_move_to_end_never_moves_back);
     RUN_TEST(test_mutable_batch_append_remaining_from_copies_remaining_messages);
     RUN_TEST(test_mutable_batch_append_remaining_from_exhausted_iterator_returns_zero);
     RUN_TEST(test_mutable_batch_append_remaining_from_oversized_message_rejected);

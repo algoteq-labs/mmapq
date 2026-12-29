@@ -303,10 +303,16 @@ int mmapq_indexed_poller_move_to_end(MmapqIndexedPoller *p)
         from, poller_start_index_fn, p,
         p->header_acc, &p->header_buf, p->queue_name);
 
-    p->current_index = (last == HEADER_NULL_INDEX)
-        ? queue_meta_start_index(p->queue_meta)
-        : last + 1;
+    if (last != HEADER_NULL_INDEX) {
+        p->current_index = last + 1;
+        return 1;
+    }
 
+    /* No entry at from: the queue is empty, the cursor is already at the end,
+     * or the read timed out. Never step back: every entry below the cursor was
+     * committed, so the end is not before it. */
+    int64_t start = queue_meta_start_index(p->queue_meta);
+    p->current_index = from > start ? from : start;
     return 1;
 }
 

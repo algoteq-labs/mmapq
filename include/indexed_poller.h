@@ -135,7 +135,8 @@ int mmapq_indexed_poller_move_to_index(MmapqIndexedPoller *p, int64_t index);
  * mmapq_indexed_poller_move_to_end — move cursor to one past the last committed entry.
  *
  * After this call, poll() will return MMAPQ_POLL_END_OF_STREAM until a new
- * message is appended.
+ * message is appended. A cursor that is already there stays: the call never
+ * moves it back.
  *
  * Returns 1; 0 if p is NULL. A mapping timeout does not abort:
  * see move_to_index.

@@ -281,7 +281,13 @@ int mmapq_indexed_batch_poller_move_to_end(MmapqIndexedBatchPoller *p)
     if (!poller_init(p)) return 1;
     long from = p->current_batch_index > queue_meta_start_index(p->queue_meta) ? p->current_batch_index : queue_meta_start_index(p->queue_meta);
     int64_t last = mmapqi_header_search_last_index(from, poller_start_index_fn, p, p->header_acc, &p->header_buf, p->queue_name);
-    p->current_batch_index = (last == HEADER_NULL_INDEX) ? queue_meta_start_index(p->queue_meta) : last + 1;
+    if (last != HEADER_NULL_INDEX) {
+        p->current_batch_index = last + 1;
+        return 1;
+    }
+    /* Nothing at from: never step back (see mmapq_indexed_poller_move_to_end). */
+    long start = queue_meta_start_index(p->queue_meta);
+    p->current_batch_index = from > start ? from : start;
     return 1;
 }
 
