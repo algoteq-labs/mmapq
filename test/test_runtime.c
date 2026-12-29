@@ -1,6 +1,7 @@
 #include "unity.h"
 #include "runtime.h"
 #include "mmap_platform.h"
+#include "internal/test_hooks.h"
 
 #include <stdint.h>
 #include <unistd.h>
@@ -148,6 +149,76 @@ void test_runtime_register_after_close_returns_false(void)
     mmapq_runtime_destroy(rt);
     rt = NULL;
 }
+
+#ifdef MMAPQ_TEST_HOOKS
+/* RUNTIME-REGISTER-RACE: a register() that saw the runtime open, and then a
+ * close(), either gets its executable closed or fails. It returned 1 and the
+ * executable was never closed; mmapq_runtime_unregister_and_wait then waited
+ * for ever. */
+static void close_the_runtime(void)
+{
+    mmapq_test_hook_set_runtime_register_pre(NULL);
+    mmapq_runtime_close(rt);
+}
+
+/* The whole close happens in between: refused. */
+void test_register_overtaken_by_close_is_refused(void)
+{
+    CountingExec *ce = counting_exec_create(1);
+    mmapq_test_hook_set_runtime_register_pre(close_the_runtime);
+    int result = mmapq_runtime_register(rt, &ce->exec);
+    TEST_ASSERT_EQUAL_INT(1, mmapq_runtime_is_closed(rt));
+    TEST_ASSERT_EQUAL_INT(0, result);
+
+    mmapq_runtime_destroy(rt);
+    rt = NULL;
+    TEST_ASSERT_EQUAL_INT(0, atomic_load(&ce->close_count));
+    free(ce);
+}
+
+static atomic_int first_is_closing, late_is_registered;
+static int  held_execute(MmapqExecutable *self) { (void)self; return 0; }
+static void held_close(MmapqExecutable *self)
+{
+    counting_close(self);
+    atomic_store(&first_is_closing, 1);
+    for (int ms = 0; ms < 1000 && !atomic_load(&late_is_registered); ms++) usleep(1000);
+}
+static void *closer(void *arg) { (void)arg; mmapq_runtime_close(rt); return NULL; }
+static pthread_t closer_thread;
+static void close_until_the_first_is_closing(void)
+{
+    mmapq_test_hook_set_runtime_register_pre(NULL);
+    pthread_create(&closer_thread, NULL, closer, NULL);
+    while (!atomic_load(&first_is_closing)) usleep(100);
+}
+
+/* The runtime is already closing its executables: the late one is closed too,
+ * after the ones before it, and each of them once. */
+void test_register_during_the_drain_is_closed(void)
+{
+    CountingExec *first = counting_exec_create(0);
+    CountingExec *second = counting_exec_create(0);
+    CountingExec *late = counting_exec_create(0);
+    first->exec.execute = held_execute;
+    first->exec.close   = held_close;
+    TEST_ASSERT_EQUAL_INT(1, mmapq_runtime_register(rt, &first->exec));
+    TEST_ASSERT_EQUAL_INT(1, mmapq_runtime_register(rt, &second->exec));
+
+    mmapq_test_hook_set_runtime_register_pre(close_until_the_first_is_closing);
+    int result = mmapq_runtime_register(rt, &late->exec);
+    atomic_store(&late_is_registered, 1);
+    pthread_join(closer_thread, NULL);
+    TEST_ASSERT_EQUAL_INT(1, result);
+
+    mmapq_runtime_destroy(rt);
+    rt = NULL;
+    TEST_ASSERT_EQUAL_INT(1, atomic_load(&first->close_count));
+    TEST_ASSERT_EQUAL_INT(1, atomic_load(&second->close_count));
+    TEST_ASSERT_EQUAL_INT(1, atomic_load(&late->close_count));
+    free(first); free(second); free(late);
+}
+#endif
 
 void test_runtime_multiple_executables(void)
 {
@@ -1075,6 +1146,10 @@ int main(void)
     RUN_TEST(test_runtime_executes_registered_executable);
     RUN_TEST(test_runtime_close_stops_execution);
     RUN_TEST(test_runtime_register_after_close_returns_false);
+#ifdef MMAPQ_TEST_HOOKS
+    RUN_TEST(test_register_overtaken_by_close_is_refused);
+    RUN_TEST(test_register_during_the_drain_is_closed);
+#endif
     RUN_TEST(test_runtime_multiple_executables);
     RUN_TEST(test_runtime_is_closed_after_close);
     RUN_TEST(test_runtime_close_status_values);

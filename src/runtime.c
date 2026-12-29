@@ -236,7 +236,8 @@ typedef struct ExecList {
  *     stays in bounds.
  * The next successful register/unregister rebuilds the list and filters the
  * no-op slots out (see exec_list_add/exec_list_remove), so they do not
- * accumulate. */
+ * accumulate. The shutdown drain marks the slots it has taken the same way,
+ * for the same reasons (drain_executables). */
 static int  noop_execute(MmapqExecutable *self) { (void)self; return 0; }
 static void noop_close(MmapqExecutable *self)   { (void)self; }
 static MmapqExecutable noop_executable = { noop_execute, noop_close, NULL };
@@ -324,6 +325,7 @@ struct MmapqRuntime {
 
     pthread_t    thread;
     pthread_mutex_t register_mutex;
+    int             drained;   /* under register_mutex: the shutdown drain is over */
 
     pthread_t    runtime_thread_id;
     atomic_int   thread_started;
@@ -378,7 +380,45 @@ static void drain_free_list(MmapqRuntime *rt)
     }
 }
 
+/* ── Shutdown drain ──────────────────────────────────────────────────────── */
+
+/* Close every remaining executable, in list order. A register() that saw the
+ * runtime open can install its executable while this runs, so the list is read
+ * again under register_mutex after every close(). Once it is empty, drained
+ * makes a later register() fail: each executable is either closed here or
+ * refused after the last close(). The mutex is not held during close(). */
+static void drain_executables(MmapqRuntime *rt)
+{
+    for (;;) {
+        MmapqExecutable *exec = NULL;
+
+        pthread_mutex_lock(&rt->register_mutex);
+        ExecList *list = atomic_load_explicit(&rt->exec_list, memory_order_acquire);
+        for (int i = 0; i < list->count && exec == NULL; i++) {
+            if (list->items[i] != &noop_executable) {
+                exec = list->items[i];
+                list->items[i] = &noop_executable;   /* taken; see noop_executable */
+            }
+        }
+        if (exec == NULL) rt->drained = 1;
+        pthread_mutex_unlock(&rt->register_mutex);
+
+        if (exec == NULL) return;
+        exec->close(exec);
+    }
+}
+
 /* ── Poll thread ─────────────────────────────────────────────────────────── */
+
+#ifdef MMAPQ_TEST_HOOKS
+/* Test hook (internal/test_hooks.h): runs in register() after its unlocked
+ * check that the runtime is open, before it takes register_mutex. */
+static void (*_Atomic register_pre_hook)(void);
+void mmapq_test_hook_set_runtime_register_pre(void (*fn)(void))
+{
+    atomic_store(&register_pre_hook, fn);
+}
+#endif
 
 static void *runtime_thread_fn(void *arg)
 {
@@ -431,11 +471,7 @@ static void *runtime_thread_fn(void *arg)
         rt->idle->idle(rt->idle, work_count);
     }
 
-    /* Drain: close all remaining executables */
-    ExecList *list = atomic_load_explicit(&rt->exec_list, memory_order_acquire);
-    for (int i = 0; i < list->count; i++) {
-        list->items[i]->close(list->items[i]);
-    }
+    drain_executables(rt);
 
     pthread_mutex_lock(&rt->close_mutex);
     atomic_store(&rt->thread_done, 1);
@@ -514,7 +550,16 @@ int mmapq_runtime_register(MmapqRuntime *rt, MmapqExecutable *exec)
         return 0;
     }
 
+#ifdef MMAPQ_TEST_HOOKS
+    void (*pre)(void) = atomic_load(&register_pre_hook);
+    if (pre != NULL) pre();
+#endif
+
     pthread_mutex_lock(&rt->register_mutex);
+    if (rt->drained) {   /* closed since the check above, and nothing runs the list any more */
+        pthread_mutex_unlock(&rt->register_mutex);
+        return 0;
+    }
 
     ExecList *old  = atomic_load_explicit(&rt->exec_list, memory_order_acquire);
     ExecList *next = exec_list_add(old, exec);

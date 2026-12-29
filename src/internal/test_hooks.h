@@ -224,6 +224,10 @@ int  mmapqi_c59_force_floor_reject_take(void);
 void mmapq_test_hook_set_wpe_reserve_enospc_at(int kind, int64_t position);
 void mmapq_test_hook_set_frontier_pre_create(void (*fn)(void));
 int  mmapqi_wpe_reserve_enospc_fires(const char *file_path, int64_t position);
+/* RUNTIME-REGISTER-RACE: runs in mmapq_runtime_register after its unlocked
+ * check that the runtime is open and before it takes the lock, so a test can
+ * close the runtime in between. NULL disarms. */
+void mmapq_test_hook_set_runtime_register_pre(void (*fn)(void));
 #define C59_HOOK_HEADER_NOT_FOUND_NOTE() mmapqi_c59_header_not_found_note()
 /* POLL-ARCH-01 archive-race pins. The seam setter installs a
  * process-global callback (NULL disarms); the fire entry is invoked from
