@@ -49,6 +49,27 @@ int mmapqi_fixed_size_region_create(
     RegionAccessor **out);
 
 /**
+ * Create a FixedSizeRegion whose new file gets all its contents in one write.
+ *
+ * For a file that is only valid when complete (the queue and appender metas):
+ * a process killed while it creates the file leaves it empty, and the next open
+ * creates it, or finished. An initialiser that writes field by field can leave
+ * a file of full size with fields missing, which later opens take for finished.
+ *
+ * file_path: path to the backing file (created if it does not exist)
+ * size:      exact size of the region in bytes
+ * contents:  size bytes, written if the file is new or empty, else ignored
+ * out:       out-parameter for the created accessor (NULL on failure)
+ *
+ * Returns as mmapqi_fixed_size_region_create.
+ */
+int mmapqi_fixed_size_region_create_with_contents(
+    const char      *file_path,
+    int32_t          size,
+    const void      *contents,
+    RegionAccessor **out);
+
+/**
  * Open an existing FixedSizeRegion read-only.
  *
  * Opens O_RDONLY (never creates the file) and maps PROT_READ, so a caller

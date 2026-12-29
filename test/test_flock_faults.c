@@ -1,9 +1,10 @@
 /*
  * test_flock_faults.c — CAND-27: a failed flock(LOCK_EX) or fstat while a
  * fixed-size file (queue meta, appender meta, appender ID pool) is created
- * is reported, never skipped.
+ * is reported, never skipped. And META-CREATE-CRASH-01: a process killed at any
+ * point while it creates them leaves files that the next one can use.
  *
- * Built with -Wl,--wrap=flock -Wl,--wrap=fstat (see scripts/test.sh). Public
+ * Built with -Wl,--wrap=flock,fstat,pwrite,ftruncate (see scripts/test.sh). Public
  * API only. Each case runs in a forked child: before CAND-27 a failed lock or
  * stat skipped the initialiser and mapped the zero-length file, so the first
  * access died with SIGBUS; the parent reports the signal instead of dying.
@@ -14,10 +15,13 @@
 #include "indexed_queue.h"
 #include "indexed_appender.h"
 #include "indexed_poller.h"
+#include "indexed_batch_queue.h"
 #include "mmap_platform.h"
 
 #include <errno.h>
+#include <fcntl.h>
 #include <ftw.h>
+#include <signal.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -65,6 +69,36 @@ int __wrap_fstat(int fd, struct stat *st)
         return -1;
     }
     return __real_fstat(fd, st);
+}
+
+extern ssize_t __real_pwrite(int, const void *, size_t, off_t);
+extern int __real_ftruncate(int, off_t);
+
+/* Kill this process around its kill_at-th write or resize of a file: before
+ * the call, or after it. 0 = disarmed. */
+static int kill_at, kill_after, write_calls;
+
+static void kill_here(int after)
+{
+    if (kill_at != 0 && write_calls == kill_at && kill_after == after) raise(SIGKILL);
+}
+
+ssize_t __wrap_pwrite(int fd, const void *buf, size_t n, off_t offset)
+{
+    write_calls++;
+    kill_here(0);
+    ssize_t rc = __real_pwrite(fd, buf, n, offset);
+    kill_here(1);
+    return rc;
+}
+
+int __wrap_ftruncate(int fd, off_t length)
+{
+    write_calls++;
+    kill_here(0);
+    int rc = __real_ftruncate(fd, length);
+    kill_here(1);
+    return rc;
 }
 
 static void fail_flock(int skip, int times, int err)
@@ -202,6 +236,106 @@ static int case_fstat_eio(void)
     return OK_CODE;
 }
 
+/* ── A process killed while it creates the files (META-CREATE-CRASH-01) ──── */
+
+/* Create an archivable queue's files as appender 0 does. 0 or an MMAPQ_* code. */
+static int create_files(int batch)
+{
+    int rc;
+    if (batch) {
+        MmapqIndexedBatchQueue *q = NULL;
+        MmapqIndexedBatchAppender *a = NULL;
+        rc = mmapq_indexed_batch_queue_create(dir, "q", 65536, 4, 1, 1 << 20, 0, 200000000ull,
+                                              1, NULL, NULL, &q);
+        if (rc != 0) return rc;
+        rc = mmapq_indexed_batch_queue_create_appender_with_id(q, 0, &a);
+        mmapq_indexed_batch_appender_close(a);
+        mmapq_indexed_batch_queue_close(q);
+    } else {
+        MmapqIndexedQueue *q = NULL;
+        MmapqIndexedAppender *a = NULL;
+        rc = mmapq_indexed_queue_create(dir, "q", 65536, 4, 1, 1 << 20, 0, 200000000ull,
+                                        1, NULL, NULL, &q);
+        if (rc != 0) return rc;
+        rc = mmapq_indexed_queue_create_appender_with_id(q, 0, &a);
+        mmapq_indexed_appender_close(a);
+        mmapq_indexed_queue_close(q);
+    }
+    return rc;
+}
+
+/* The 64 bytes of a file of the queue. Returns the number read, -1 if there is none. */
+static int read_file(const char *name, char *bytes)
+{
+    char path[512];
+    snprintf(path, sizeof path, "%s/q/%s", dir, name);
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) return -1;
+    int n = (int)read(fd, bytes, 64);
+    close(fd);
+    return n;
+}
+
+/* Kill the creator around every one of its writes in turn. Whatever it leaves,
+ * the next process gets the files an undisturbed creator makes, byte for byte.
+ * The dead writer still holds its appender id; removing the id pool stands in
+ * for the operator's mmapq-ids --unset. */
+static int kill_case(int batch)
+{
+    static const char *const names[] = { "meta", "appender_meta_0" };
+    char want[2][64], got[64], pool[512];
+
+    if (create_files(batch) != 0) return 10;
+    for (int f = 0; f < 2; f++)
+        if (read_file(names[f], want[f]) != 64) return 11;
+    if (want[0][24] != 1) return 12;                    /* archivable */
+
+    for (int after = 0; after < 2; after++) {
+        int kills = 0;
+        for (int at = 1; ; at++) {
+            rm_rf(dir);
+            mkdir(dir, 0755);
+            pid_t pid = fork();
+            if (pid < 0) return 13;
+            if (pid == 0) {
+                kill_at = at;
+                kill_after = after;
+                write_calls = 0;
+                _exit(create_files(batch) == 0 ? 0 : 1);
+            }
+            int st = 0;
+            if (waitpid(pid, &st, 0) != pid) return 14;
+            if (WIFEXITED(st)) {                        /* no at-th write: done */
+                if (WEXITSTATUS(st) != 0) return 15;
+                break;
+            }
+            if (WTERMSIG(st) != SIGKILL) return 16;
+            kills++;
+
+            snprintf(pool, sizeof pool, "%s/q/appender_id_pool", dir);
+            unlink(pool);
+            int rc = create_files(batch);
+            if (rc != 0) {
+                printf("killed %s write %d: create returned %d\n", after ? "after" : "before", at, rc);
+                return 17;
+            }
+            for (int f = 0; f < 2; f++) {
+                if (read_file(names[f], got) != 64 || memcmp(got, want[f], 64) != 0) {
+                    printf("killed %s write %d: %s is damaged\n", after ? "after" : "before", at, names[f]);
+                    return 18;
+                }
+            }
+        }
+        if (kills < 3) return 19;                       /* the id pool and both metas, at least */
+    }
+    return OK_CODE;
+}
+
+static int case_kill_single(void) { return kill_case(0); }
+static int case_kill_batch(void)  { return kill_case(1); }
+
+void test_killed_creator_leaves_usable_files(void)       { run("kill1", case_kill_single); }
+void test_killed_creator_leaves_usable_files_batch(void) { run("kill2", case_kill_batch); }
 void test_flock_enolck_id_pool_is_etimedout(void)      { run("enolck1", case_lock_enolck_1); }
 void test_flock_enolck_queue_meta_is_etimedout(void)   { run("enolck2", case_lock_enolck_2); }
 void test_flock_enolck_appender_meta_is_etimedout(void) { run("enolck3", case_lock_enolck_3); }
@@ -218,5 +352,7 @@ int main(void)
     RUN_TEST(test_flock_other_error_is_eio_then_retry_succeeds);
     RUN_TEST(test_flock_eintr_is_retried);
     RUN_TEST(test_fstat_under_lock_is_eio_then_retry_succeeds);
+    RUN_TEST(test_killed_creator_leaves_usable_files);
+    RUN_TEST(test_killed_creator_leaves_usable_files_batch);
     return UNITY_END();
 }

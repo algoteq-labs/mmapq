@@ -132,9 +132,26 @@ static int fixed_write_zeros(int fd, int32_t size)
     return 0;
 }
 
-int mmapqi_fixed_size_region_create(
+/* Give a new, empty file all its contents in one write, so that a process
+ * killed at any point leaves the file empty or finished. A short write (a full
+ * disk) is a failure, not continued: the caller empties the file. Returns 0,
+ * or -1 with errno set. */
+static int fixed_write_contents(int fd, const void *contents, int32_t size)
+{
+    ssize_t n;
+    do {
+        n = pwrite(fd, contents, (size_t)size, 0);
+    } while (n < 0 && errno == EINTR);
+    if (n == size) return 0;
+    if (n >= 0) errno = ENOSPC;
+    return -1;
+}
+
+/* A new file gets contents if they are given, else zeros and the initialiser. */
+static int fixed_create(
     const char      *file_path,
     int32_t          size,
+    const void      *contents,
     FileInitialiser  initialiser,
     void            *initialiser_ctx,
     RegionAccessor **out)
@@ -155,7 +172,7 @@ int mmapqi_fixed_size_region_create(
      * first has run the initialiser and released it, at which point
      * st.st_size > 0 and the initialiser is skipped.
      */
-    if (initialiser != NULL) {
+    if (contents != NULL || initialiser != NULL) {
         /* CAND-27: a failed lock or stat is an error, never a reason to skip
          * the initialiser — mapping an uninitialised (zero-length) file
          * crashes the first access with SIGBUS. An interrupted flock is
@@ -172,8 +189,11 @@ int mmapqi_fixed_size_region_create(
             return mmapqi_fs_errno_rc(err);
         }
         if (st.st_size == 0) {
-            if (fixed_write_zeros(fd, size) != 0 ||
-                initialiser(fd, (size_t)size, initialiser_ctx) != 0) {
+            int failed = contents != NULL
+                ? fixed_write_contents(fd, contents, size) != 0
+                : fixed_write_zeros(fd, size) != 0 ||
+                  initialiser(fd, (size_t)size, initialiser_ctx) != 0;
+            if (failed) {
                 int err = errno;
                 /* Empty again, still under the lock: at its full size the next
                  * open would take the file for initialised. */
@@ -203,6 +223,28 @@ int mmapqi_fixed_size_region_create(
 
     huge_pages_hint(addr, map_len);
     return fixed_region_build(file_path, size, fd, addr, map_len, out);
+}
+
+int mmapqi_fixed_size_region_create(
+    const char      *file_path,
+    int32_t          size,
+    FileInitialiser  initialiser,
+    void            *initialiser_ctx,
+    RegionAccessor **out)
+{
+    return fixed_create(file_path, size, NULL, initialiser, initialiser_ctx, out);
+}
+
+int mmapqi_fixed_size_region_create_with_contents(
+    const char      *file_path,
+    int32_t          size,
+    const void      *contents,
+    RegionAccessor **out)
+{
+    if (out == NULL) return MMAPQ_EINVAL;
+    *out = NULL;
+    if (contents == NULL) return MMAPQ_EINVAL;
+    return fixed_create(file_path, size, contents, NULL, NULL, out);
 }
 
 /* ── Read-only open ──────────────────────────────────────────────────────── */

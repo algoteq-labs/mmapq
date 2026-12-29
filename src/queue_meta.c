@@ -8,7 +8,6 @@
 #include <string.h>
 #include <stdio.h>
 #include <stdatomic.h>
-#include <unistd.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <errno.h>
@@ -21,40 +20,20 @@ static void meta_file_path(const char *directory, const char *queue_name,
     snprintf(out, out_size, "%s/%s/meta", directory, queue_name);
 }
 
-/* ── File initialiser — writes initial values when file is new ───────────── */
+/* ── Contents of a new file ──────────────────────────────────────────────── */
 
-typedef struct {
-    int64_t start_index;
-    int32_t region_size;
-    int64_t max_file_size;
-    int     archivable;
-    uint8_t queue_type;
-} MetaInitCtx;
-
-static int meta_file_init(int fd, size_t size, void *ctx)
+static void meta_encode(uint8_t *file, int64_t start_index, int32_t region_size,
+                        int64_t max_file_size, int archivable, uint8_t queue_type)
 {
-    MetaInitCtx *mctx = (MetaInitCtx *)ctx;
-
-    /* Zero the whole region first */
-    if (ftruncate(fd, (off_t)size) != 0) return -1;
-
-    /* Write fields at their byte offsets into the mapped file.
-     * We write via pwrite — file must be at least QUEUE_META_ENCODED_LENGTH bytes. */
     int32_t schema = QUEUE_META_SCHEMA_VERSION;
-    int32_t rs     = mctx->region_size;
-    int64_t si     = mctx->start_index;
-    int64_t mfs    = mctx->max_file_size;
-    uint8_t arch   = (uint8_t)(mctx->archivable ? 1 : 0);
-    uint8_t qt     = mctx->queue_type;
 
-    if (pwrite(fd, &schema, sizeof(schema), QUEUE_META_SCHEMA_VERSION_OFFSET) < 0) return -1;
-    if (pwrite(fd, &rs,     sizeof(rs),     QUEUE_META_REGION_SIZE_OFFSET)    < 0) return -1;
-    if (pwrite(fd, &si,     sizeof(si),     QUEUE_META_START_INDEX_OFFSET)    < 0) return -1;
-    if (pwrite(fd, &mfs,    sizeof(mfs),    QUEUE_META_MAX_FILE_SIZE_OFFSET)  < 0) return -1;
-    if (pwrite(fd, &arch,   sizeof(arch),   QUEUE_META_ARCHIVABLE_OFFSET)     < 0) return -1;
-    if (pwrite(fd, &qt,     sizeof(qt),     QUEUE_META_QUEUE_TYPE_OFFSET)     < 0) return -1;
-
-    return 0;
+    memset(file, 0, QUEUE_META_ENCODED_LENGTH);
+    memcpy(file + QUEUE_META_SCHEMA_VERSION_OFFSET, &schema,        sizeof(schema));
+    memcpy(file + QUEUE_META_REGION_SIZE_OFFSET,    &region_size,   sizeof(region_size));
+    memcpy(file + QUEUE_META_START_INDEX_OFFSET,    &start_index,   sizeof(start_index));
+    memcpy(file + QUEUE_META_MAX_FILE_SIZE_OFFSET,  &max_file_size, sizeof(max_file_size));
+    file[QUEUE_META_ARCHIVABLE_OFFSET] = archivable ? 1 : 0;
+    file[QUEUE_META_QUEUE_TYPE_OFFSET] = queue_type;
 }
 
 /* ── Populate cached fields from mapped memory ───────────────────────────── */
@@ -161,13 +140,12 @@ int mmapqi_queue_meta_open_rw(
     meta_file_path(directory, queue_name, path, sizeof(path));
 
     /* Size guard, parity with the RO open. A 1–63 byte meta cannot come
-     * from a crashed create — the creator writes the full encoded length
-     * in one call under the flock, before any field, so a crash leaves
-     * 0 or 64 bytes — it is outside damage. ENOTREADY (not ECORRUPT) for
+     * from a crashed create — the creator writes the whole file, fields
+     * included, in one call under the flock, so a crash leaves 0 bytes or
+     * a finished meta — it is outside damage. ENOTREADY (not ECORRUPT) for
      * parity with the RO path's exists-but-incomplete semantics; the
      * remedy is recreating the queue either way.
-     * st_size == 0 proceeds: fixed_size_region_create runs the initialiser
-     * on empty files. */
+     * st_size == 0 proceeds: the create below writes an empty file. */
     struct stat st;
     if (stat(path, &st) != 0) {
         if (errno != ENOENT) return mmapqi_fs_errno_rc(errno);
@@ -175,21 +153,12 @@ int mmapqi_queue_meta_open_rw(
         return MMAPQ_ENOTREADY;
     }
 
-    MetaInitCtx ctx = {
-        .start_index  = start_index,
-        .region_size  = region_size,
-        .max_file_size = max_file_size,
-        .archivable   = archivable,
-        .queue_type   = queue_type,
-    };
+    uint8_t file[QUEUE_META_ENCODED_LENGTH];
+    meta_encode(file, start_index, region_size, max_file_size, archivable, queue_type);
 
     RegionAccessor *region = NULL;
-    int fsrerr = mmapqi_fixed_size_region_create(
-        path,
-        QUEUE_META_ENCODED_LENGTH,
-        meta_file_init,
-        &ctx,
-        &region);
+    int fsrerr = mmapqi_fixed_size_region_create_with_contents(
+        path, QUEUE_META_ENCODED_LENGTH, file, &region);
 
     if (fsrerr != 0) return fsrerr;
 

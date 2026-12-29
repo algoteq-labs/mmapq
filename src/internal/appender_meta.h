@@ -57,8 +57,8 @@
  *   The listing's deletion bound takes min(start_offset, live_floor,
  *   intent): a file a stalled commit is about to publish into is never
  *   listed. Empty = 0 (valid payload offsets are always >= 64). Bytes
- *   24-63 are zero on every existing meta file (creation zero-fills via
- *   ftruncate; the init pwrites touch only bytes 0, 8 and 16), so no
+ *   24-63 are zero on every existing meta file (creation writes only
+ *   start_offset, appender_id and archive_offset and zeros the rest), so no
  *   format change. A joining appender clears the slot (owner ruling 2):
  *   a writer killed after the intent store would otherwise pin the lane's
  *   reclaim; a dead lane never rejoined keeps that pin (stated liveness

@@ -274,7 +274,7 @@ run_test() {
         extra_ldflags="-Wl,--wrap=calloc -Wl,--wrap=realloc"
     fi
     if [ "$test" = test_flock_faults ]; then
-        extra_ldflags="-Wl,--wrap=flock -Wl,--wrap=fstat"
+        extra_ldflags="-Wl,--wrap=flock -Wl,--wrap=fstat -Wl,--wrap=pwrite -Wl,--wrap=ftruncate"
     fi
     # -DUNITY_USE_FLUSH_STDOUT: Unity flushes after every test, so a binary
     # killed by the timeout below still shows the last test that finished

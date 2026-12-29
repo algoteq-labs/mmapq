@@ -1,13 +1,11 @@
 #include "internal/appender_meta.h"
 #include "internal/mmap_assert.h"
 #include "mmap_platform.h"
-#include "internal/file_initialiser.h"
 #include "internal/header_codec.h"
 
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
-#include <unistd.h>
 
 /* ── File path helper ────────────────────────────────────────────────────── */
 
@@ -17,32 +15,18 @@ static void appender_meta_file_path(const char *directory, const char *queue_nam
     snprintf(out, out_size, "%s/%s/appender_meta_%u", directory, queue_name, appender_id);
 }
 
-/* ── File initialiser ────────────────────────────────────────────────────── */
+/* ── Contents of a new file ──────────────────────────────────────────────── */
 
-typedef struct {
-    uint8_t appender_id;
-} AppenderMetaInitCtx;
-
-static int appender_meta_file_init(int fd, size_t size, void *ctx)
+static void appender_meta_encode(uint8_t *file, uint8_t appender_id)
 {
-    AppenderMetaInitCtx *mctx = (AppenderMetaInitCtx *)ctx;
-
-    /* Zero the whole region */
-    if (ftruncate(fd, (off_t)size) != 0) return -1;
-
-    /* Write initial start_offset = INITIAL_PAYLOAD_POSITION */
+    /* The archive line starts where start_offset does (CAND-49 §3.9). */
     int64_t start_offset = INITIAL_PAYLOAD_POSITION;
-    int16_t appender_id  = (int16_t)mctx->appender_id;
+    int16_t id           = (int16_t)appender_id;
 
-    if (pwrite(fd, &start_offset, sizeof(start_offset),
-               APPENDER_META_START_OFFSET_OFFSET) < 0) return -1;
-    if (pwrite(fd, &appender_id,  sizeof(appender_id),
-               APPENDER_META_APPENDER_ID_OFFSET)  < 0) return -1;
-    /* archive line (CAND-49 §3.9): INITIAL_PAYLOAD_POSITION at creation */
-    if (pwrite(fd, &start_offset, sizeof(start_offset),
-               APPENDER_META_ARCHIVE_OFFSET_OFFSET) < 0) return -1;
-
-    return 0;
+    memset(file, 0, APPENDER_META_ENCODED_LENGTH);
+    memcpy(file + APPENDER_META_START_OFFSET_OFFSET,   &start_offset, sizeof(start_offset));
+    memcpy(file + APPENDER_META_APPENDER_ID_OFFSET,    &id,           sizeof(id));
+    memcpy(file + APPENDER_META_ARCHIVE_OFFSET_OFFSET, &start_offset, sizeof(start_offset));
 }
 
 /* ── Internal open helper ────────────────────────────────────────────────── */
@@ -95,13 +79,14 @@ int mmapqi_appender_meta_open_rw(
     if (directory  == NULL) return MMAPQ_EINVAL;
     if (queue_name == NULL) return MMAPQ_EINVAL;
 
-    AppenderMetaInitCtx ctx = { .appender_id = appender_id };
     char path[4096];
     appender_meta_file_path(directory, queue_name, appender_id, path, sizeof(path));
+    uint8_t file[APPENDER_META_ENCODED_LENGTH];
+    appender_meta_encode(file, appender_id);
 
     RegionAccessor *region = NULL;
-    int rc = mmapqi_fixed_size_region_create(
-        path, APPENDER_META_ENCODED_LENGTH, appender_meta_file_init, &ctx, &region);
+    int rc = mmapqi_fixed_size_region_create_with_contents(
+        path, APPENDER_META_ENCODED_LENGTH, file, &region);
     return rc != 0 ? rc : appender_meta_from_region(region, appender_id, out);
 }
 
