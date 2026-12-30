@@ -1986,7 +1986,7 @@ void test_cc_misfit_synthesis(void)
  * is alive (a concurrent run, or a reused pid) is left alone. */
 static void cc_sweep_stale_roots(void)
 {
-    DIR *d = opendir("/tmp");
+    DIR *d = opendir("/tmp");   /* tmp-paths: only names that start with mmapq_cc_ */
     if (!d) return;
     struct dirent *e;
     while ((e = readdir(d)) != NULL) {
@@ -1996,7 +1996,7 @@ static void cc_sweep_stale_roots(void)
         if (end == e->d_name + 9 || *end != '\0' || pid <= 0) continue;
         if (kill((pid_t)pid, 0) == 0 || errno != ESRCH) continue;
         char path[300];
-        snprintf(path, sizeof path, "/tmp/%s", e->d_name);
+        snprintf(path, sizeof path, "/tmp/%s", e->d_name);   /* tmp-paths: as above */
         cc_rm_rf(path);
     }
     closedir(d);

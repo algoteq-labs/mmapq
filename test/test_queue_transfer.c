@@ -22,7 +22,7 @@
 #include <stdlib.h>
 #include <sys/stat.h>
 
-#define TEST_DIR  "/tmp"
+#define TEST_DIR  "/tmp/mmapq_queue_transfer"
 #define QUEUE     "mmap_test_qtrans"
 #define COPY_Q    "mmap_test_qtrans_copy"
 #define BQ_QUEUE  "mmap_test_bqtrans"
@@ -1744,7 +1744,7 @@ void test_copy_batch_to_normal_preserve_nonzero(void)
 {
     /* Source batch queue with start_index=100, one batch at index 100 */
     cleanup_queue(BQ_QUEUE);
-    mkdir("/tmp/mmap_test_bqtrans", 0775);
+    mkdir("/tmp/mmapq_queue_transfer/mmap_test_bqtrans", 0775);
     MmapqIndexedBatchQueue *src = NULL;
     int rc_src = mmapq_indexed_batch_queue_create(
         TEST_DIR, BQ_QUEUE, 32768, 16, 1, 32768LL * 8,
@@ -1804,7 +1804,7 @@ void test_import_batch_stream_preserve_nonzero(void)
 {
     /* Source batch queue with start_index=100 */
     cleanup_queue(BQ_QUEUE);
-    mkdir("/tmp/mmap_test_bqtrans", 0775);
+    mkdir("/tmp/mmapq_queue_transfer/mmap_test_bqtrans", 0775);
     MmapqIndexedBatchQueue *src = NULL;
     int rc_src = mmapq_indexed_batch_queue_create(
         TEST_DIR, BQ_QUEUE, 32768, 16, 1, 32768LL * 8,
@@ -3187,6 +3187,7 @@ void test_batch_transfer_copy_normal_to_batch_preserves_archivable(void)
 
 int main(void)
 {
+    mkdir(TEST_DIR, 0775);   /* this suite's own; suites run in parallel */
     UNITY_BEGIN();
 
     /* Existing tests (8) */
@@ -3292,5 +3293,6 @@ int main(void)
     RUN_TEST(test_transfer_copy_batch_to_normal_preserves_archivable);
     RUN_TEST(test_batch_transfer_copy_normal_to_batch_preserves_archivable);
 
+    rmdir(TEST_DIR);
     return UNITY_END();
 }

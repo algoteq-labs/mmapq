@@ -13,7 +13,7 @@
 #include <errno.h>
 #include <time.h>
 
-static const char *DIR   = "/tmp";
+static const char *DIR   = "/tmp/mmapq_queue_meta";
 static const char *QUEUE = "mmap_test_qmeta_q";
 static QueueMeta  *meta  = NULL;
 static int qmerr;
@@ -30,7 +30,7 @@ static void cleanup(void)
 void setUp(void)
 {
     cleanup();
-    mkdir("/tmp/mmap_test_qmeta_q", 0775);
+    mkdir("/tmp/mmapq_queue_meta/mmap_test_qmeta_q", 0775);
 }
 
 void tearDown(void)
@@ -641,6 +641,7 @@ void test_doc01_new_queue_writes_schema2_batch(void)
 
 int main(void)
 {
+    mkdir(DIR, 0775);   /* this suite's own; suites run in parallel */
     UNITY_BEGIN();
     RUN_TEST(test_open_rw_creates_file);
     RUN_TEST(test_open_rw_stores_region_size);
@@ -678,5 +679,6 @@ int main(void)
     RUN_TEST(test_doc01_schema1_refused_rw_batch);
     RUN_TEST(test_doc01_new_queue_writes_schema2);
     RUN_TEST(test_doc01_new_queue_writes_schema2_batch);
+    rmdir(DIR);
     return UNITY_END();
 }

@@ -62,7 +62,7 @@
 #include <stdatomic.h>
 #include <sched.h>
 
-static const char    *DIR     = "/tmp";
+static const char    *DIR     = "/tmp/mmapq_cand54_pins";
 static const int32_t  REGION  = 32768;
 static const int64_t  MAXFILE = 32768;
 static const int      RING    = 4;
@@ -1208,6 +1208,7 @@ void test_c54_publish_failure_clears_intent_batch(void)
 
 int main(void)
 {
+    mkdir(DIR, 0775);   /* this suite's own; suites run in parallel */
     UNITY_BEGIN();
 #ifdef MMAPQ_TEST_HOOKS
     RUN_TEST(test_c54_arm_c_single);
@@ -1227,5 +1228,6 @@ int main(void)
     RUN_TEST(test_c54_refusal_batch_nonarchivable);
     RUN_TEST(test_c54_publish_failure_clears_intent_single);
     RUN_TEST(test_c54_publish_failure_clears_intent_batch);
+    rmdir(DIR);
     return UNITY_END();
 }

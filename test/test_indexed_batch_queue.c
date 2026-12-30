@@ -28,7 +28,7 @@
 #include <sys/wait.h>
 #include <signal.h>
 
-static const char    *DIR       = "/tmp";
+static const char    *DIR       = "/tmp/mmapq_indexed_batch_queue";
 static const char    *QUEUE     = "mmap_test_ibq";
 static const int32_t  REGION_SZ = 4096 * 16;
 static const int      RING_SZ   = 4;
@@ -694,7 +694,7 @@ void test_batch_roundtrip_type_stamped(void)
 
     /* Verify byte at offset 25 == 2 (QUEUE_TYPE_BATCH) */
     char path[512];
-    snprintf(path, sizeof(path), "/tmp/%s/meta", QUEUE);
+    snprintf(path, sizeof(path), "/tmp/mmapq_indexed_batch_queue/%s/meta", QUEUE);
     uint8_t qt = 0xFF;
     FILE *f = fopen(path, "rb");
     TEST_ASSERT_NOT_NULL(f);
@@ -2180,7 +2180,7 @@ void test_batch_uncommitted_gap_undershoot_is_corrupt(void)
     TEST_ASSERT_EQUAL_INT64(1, bq_publish(a, 2));            /* B2 @88 */
     mmapq_indexed_batch_appender_close(a);
 
-    int fd = open("/tmp/mmap_test_ibq/payload_0_0", O_WRONLY);
+    int fd = open("/tmp/mmapq_indexed_batch_queue/mmap_test_ibq/payload_0_0", O_WRONLY);
     TEST_ASSERT_GREATER_THAN_INT(0, fd);
     int32_t zero = 0;
     TEST_ASSERT_EQUAL_INT(sizeof(zero), pwrite(fd, &zero, sizeof(zero), 80));
@@ -2208,7 +2208,7 @@ void test_batch_uncommitted_gap_overshoot_is_corrupt(void)
     TEST_ASSERT_EQUAL_INT64(1, bq_publish(a, 2));
     mmapq_indexed_batch_appender_close(a);
 
-    int fd = open("/tmp/mmap_test_ibq/payload_0_0", O_WRONLY);
+    int fd = open("/tmp/mmapq_indexed_batch_queue/mmap_test_ibq/payload_0_0", O_WRONLY);
     TEST_ASSERT_GREATER_THAN_INT(0, fd);
     int32_t inflated = 100;
     TEST_ASSERT_EQUAL_INT(sizeof(inflated), pwrite(fd, &inflated, sizeof(inflated), 80));
@@ -2859,7 +2859,7 @@ void test_batch_uncommitted_zero_archive_offset_refused(void)
     TEST_ASSERT_EQUAL_INT64(0, bq_publish(a, 0));
     TEST_ASSERT_EQUAL_INT64(76, bq_stage(a, 1));
 
-    int fd = open("/tmp/mmap_test_ibq/appender_meta_0", O_WRONLY);
+    int fd = open("/tmp/mmapq_indexed_batch_queue/mmap_test_ibq/appender_meta_0", O_WRONLY);
     TEST_ASSERT_GREATER_THAN_INT(0, fd);
     int64_t zero = 0;
     TEST_ASSERT_EQUAL_INT(8, (int)pwrite(fd, &zero, 8, APPENDER_META_ARCHIVE_OFFSET_OFFSET));
@@ -3655,8 +3655,8 @@ void test_batch_iterator_probe_batch_resolves_offsets(void)
  * running is a queue of its own — same batches at the same indexes, the
  * killed writer's lane still taken, appendable, independent of the
  * original. */
-#define BQC_SRC  "/tmp/mmap_test_bqcopy_src"
-#define BQC_DST  "/tmp/mmap_test_bqcopy_dst"
+#define BQC_SRC  "/tmp/mmapq_indexed_batch_queue/mmap_test_bqcopy_src"
+#define BQC_DST  "/tmp/mmapq_indexed_batch_queue/mmap_test_bqcopy_dst"
 #define BQC_FILE (32768LL * 2)
 
 static void bqc_cleanup(void)
@@ -3746,6 +3746,7 @@ void test_copy_of_a_stopped_batch_queue_is_a_queue(void)
 
 int main(void)
 {
+    mkdir(DIR, 0775);   /* this suite's own; suites run in parallel */
     UNITY_BEGIN();
 
     RUN_TEST(test_checked_batch_step);
@@ -3855,5 +3856,6 @@ int main(void)
     RUN_TEST(test_batch_iterator_next_payload_position_marks_next_batch_start);
     RUN_TEST(test_batch_iterator_probe_batch_resolves_offsets);
     RUN_TEST(test_copy_of_a_stopped_batch_queue_is_a_queue);
+    rmdir(DIR);
     return UNITY_END();
 }

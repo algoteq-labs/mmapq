@@ -85,7 +85,7 @@
 
 #ifdef MMAPQ_TEST_HOOKS
 
-static const char    *DIR     = "/tmp";
+static const char    *DIR     = "/tmp/mmapq_poll_arch_pins";
 static const int32_t  REGION  = 1 << 20;
 static const int      RING    = 4;
 static const int64_t  MAXFILE = (int64_t)REGION * 64;
@@ -1293,6 +1293,9 @@ void tearDown(void)
 
 int main(void)
 {
+#ifdef MMAPQ_TEST_HOOKS
+    mkdir(DIR, 0775);   /* this suite's own; suites run in parallel */
+#endif
     UNITY_BEGIN();
 #ifdef MMAPQ_TEST_HOOKS
     /* race pins — fail-first at the base */
@@ -1333,6 +1336,9 @@ int main(void)
     RUN_TEST(ctrl_nonarchivable_reader);
     RUN_TEST(ctrl_corruption_poller);
     RUN_TEST(ctrl_corruption_reader);
+#endif
+#ifdef MMAPQ_TEST_HOOKS
+    rmdir(DIR);
 #endif
     return UNITY_END();
 }

@@ -28,7 +28,7 @@
 #include <sys/vfs.h>
 #include <linux/magic.h>
 
-static const char    *DIR       = "/tmp";
+static const char    *DIR       = "/tmp/mmapq_region_ring";
 static const char    *QUEUE     = "mmap_test_rring";
 static const int32_t  REGION_SZ = 4096 * 16;
 static const int      RING_SZ   = 4;
@@ -584,7 +584,7 @@ void test_retouch_of_the_word_being_written_keeps_every_byte(void)
  * re-touch under 3%. The mutants this catches: no re-touch, a re-touch at the
  * wrong place or that only reads, an age limit too long, and a batch position
  * never published. */
-#define FAULT_DIR      "/tmp/mmap_test_rring_faults"
+#define FAULT_DIR      "/tmp/mmapq_region_ring/mmap_test_rring_faults"
 #define FAULT_RATE     100000
 #ifndef FAULT_RUN_NS
 #define FAULT_RUN_NS   3000000000LL
@@ -752,6 +752,7 @@ void test_batch_retouch_keeps_producer_pages_writable(void) { check_retouch_prev
 
 int main(void)
 {
+    mkdir(DIR, 0775);   /* this suite's own; suites run in parallel */
     UNITY_BEGIN();
     RUN_TEST(test_region_ring_close_after_runtime_close_returns);
     RUN_TEST(test_async_ring_close_after_detached_runtime_close_no_uaf);
@@ -767,5 +768,6 @@ int main(void)
     RUN_TEST(test_batch_retouch_of_regions_in_use_keeps_every_byte);
     RUN_TEST(test_retouch_of_the_word_being_written_keeps_every_byte);
 #endif
+    rmdir(DIR);
     return UNITY_END();
 }

@@ -28,7 +28,7 @@
 #include <sys/resource.h>
 #include <sys/wait.h>
 
-static const char    *DIR      = "/tmp";
+static const char    *DIR      = "/tmp/mmapq_indexed_batch_archiver";
 static const char    *QUEUE    = "mmap_test_batch_arch";
 static const int32_t  REGION_SZ = 4096 * 16;
 static const int64_t  MAX_FILE  = (int64_t)4096 * 16 * 64;
@@ -1961,7 +1961,7 @@ void test_r2_batch_archiver_final_errors_repeat(void)
         REGION_SZ, MAX_FILE, 1, QUEUE_TYPE_NORMAL, &m));
     mmapqi_queue_meta_close(m);
 
-    char mark[] = "/tmp/mmap_test_batch_arch/payload_0_0";
+    char mark[] = "/tmp/mmapq_indexed_batch_archiver/mmap_test_batch_arch/payload_0_0";
     char *marks[1] = { mark };
     char *paths[4] = {0};
     int out = 0;
@@ -2091,6 +2091,7 @@ void test_batch_reclaimed_files_put_back_while_the_queue_is_closed(void)
 
 int main(void)
 {
+    mkdir(DIR, 0775);   /* this suite's own; suites run in parallel */
     UNITY_BEGIN();
     RUN_TEST(test_batch_archiver_start_index_initially_zero);
     RUN_TEST(test_batch_archiver_archive_forward_updates_start_index);
@@ -2147,5 +2148,6 @@ int main(void)
     RUN_TEST(test_r2_batch_archiver_final_errors_repeat);
     RUN_TEST(test_batch_undo_onto_an_empty_header_file_is_refused);
     RUN_TEST(test_batch_reclaimed_files_put_back_while_the_queue_is_closed);
+    rmdir(DIR);
     return UNITY_END();
 }

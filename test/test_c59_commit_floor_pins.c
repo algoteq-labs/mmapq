@@ -70,7 +70,7 @@
 
 #ifdef MMAPQ_TEST_HOOKS
 
-static const char    *DIR     = "/tmp";
+static const char    *DIR     = "/tmp/mmapq_c59_commit_floor_pins";
 static const int32_t  REGION  = 32768;
 static const int64_t  MAXFILE = 32768;
 static const int      RING    = 4;
@@ -862,6 +862,9 @@ void tearDown(void) { }
 
 int main(void)
 {
+#ifdef MMAPQ_TEST_HOOKS
+    mkdir(DIR, 0775);   /* this suite's own; suites run in parallel */
+#endif
     UNITY_BEGIN();
 #ifdef MMAPQ_TEST_HOOKS
     RUN_TEST(test_c59_p1_warm_sync);
@@ -879,6 +882,9 @@ int main(void)
     RUN_TEST(test_c59_p7_frontier_async);
     RUN_TEST(test_c59_p8_no_progress_sync);
     RUN_TEST(test_c59_p8_no_progress_async);
+#endif
+#ifdef MMAPQ_TEST_HOOKS
+    rmdir(DIR);
 #endif
     return UNITY_END();
 }

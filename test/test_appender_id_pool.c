@@ -5,7 +5,7 @@
 #include <stdio.h>
 #include <sys/stat.h>
 
-static const char *DIR   = "/tmp";
+static const char *DIR   = "/tmp/mmapq_appender_id_pool";
 static const char *QUEUE = "mmap_test_id_pool_q";
 static AppenderIdPool *pool = NULL;
 
@@ -21,7 +21,7 @@ static void cleanup(void)
 void setUp(void)
 {
     cleanup();
-    mkdir("/tmp/mmap_test_id_pool_q", 0775);
+    mkdir("/tmp/mmapq_appender_id_pool/mmap_test_id_pool_q", 0775);
     TEST_ASSERT_EQUAL_INT(0, mmapqi_appender_id_pool_open(DIR, QUEUE, &pool));
     TEST_ASSERT_NOT_NULL(pool);
 }
@@ -116,6 +116,7 @@ void test_persists_across_reopen(void)
 
 int main(void)
 {
+    mkdir(DIR, 0775);   /* this suite's own; suites run in parallel */
     UNITY_BEGIN();
     RUN_TEST(test_acquire_returns_valid_id);
     RUN_TEST(test_acquire_returns_unique_ids);
@@ -125,5 +126,6 @@ int main(void)
     RUN_TEST(test_try_acquire_already_taken_fails);
     RUN_TEST(test_acquire_skips_taken_ids);
     RUN_TEST(test_persists_across_reopen);
+    rmdir(DIR);
     return UNITY_END();
 }

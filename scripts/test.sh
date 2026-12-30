@@ -7,10 +7,10 @@
 #
 # Suites run in parallel, MMAPQ_TEST_JOBS at a time (default: the number of
 # CPUs this process may use, capped by a cgroup CPU quota; 1 runs them one
-# after another). Every suite uses its own paths under
-# /tmp (checked by tracing every suite's file system calls: no path is shared
-# between suites), so they cannot see each other's queues. The output is
-# printed in suite order either way, so logs read the same.
+# after another). Every suite has its own directories under /tmp, so they cannot
+# see each other's queues; check_tmp_paths below refuses a run where two suites
+# name the same one. The output is printed in suite order either way, so logs
+# read the same.
 
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -105,6 +105,50 @@ echo "--- Gate A: mmapq.h umbrella ---"
 echo '#include "mmapq.h"' | gcc $GATE_CFLAGS -x c - -c -o /dev/null 2>&1 && \
     echo "PASS: mmapq.h compiles with -I include only" || \
     { echo "FAIL: mmapq.h umbrella header did not compile"; exit 1; }
+
+# ── Suites run in parallel: no two may name the same directory under /tmp ───
+# Reads the string literals. A bare "/tmp" or "/tmp/%s" is refused too: the name
+# that follows it cannot be checked. "tmp-paths:" on a line, with the reason,
+# exempts it.
+check_tmp_paths() {
+    awk '
+        function bare() { print FILENAME ":" FNR ": a path directly in /tmp; give the suite a directory of its own"; bad = 1 }
+        /tmp-paths:/ { next }
+        /P_tmpdir/ { bare() }
+        {
+            line = $0
+            while (match(line, /"([^"\\]|\\.)*"/)) {   # each string literal, and each path in it
+                lit = substr(line, RSTART, RLENGTH)
+                line = substr(line, RSTART + RLENGTH)
+                while (match(lit, /\/tmp(\/[A-Za-z0-9_.-]*)?["%\/ ]/)) {
+                    path = substr(lit, RSTART, RLENGTH - 1)
+                    last = substr(lit, RSTART + RLENGTH - 1, 1)
+                    lit = substr(lit, RSTART + RLENGTH - 1)
+                    if (path == "/tmp" && last == " ") continue   # prose
+                    sub(/^\/tmp\/?/, "", path)
+                    if (path == "") { bare(); continue }
+                    n++; root[n] = path; open_end[n] = (last == "%"); file[n] = FILENAME; at[n] = FNR
+                }
+            }
+        }
+        END {
+            for (i = 1; i <= n; i++) for (j = 1; j <= n; j++) {
+                if (file[i] == file[j]) continue
+                if (root[i] == root[j] ? i < j : open_end[i] && index(root[j], root[i]) == 1) {
+                    print file[i] ":" at[i] " and " file[j] ":" at[j] ": both use /tmp/" root[j]; bad = 1
+                }
+            }
+            exit bad
+        }' "$@"
+}
+echo "--- test directories ---"
+if TMP_PATHS=$(check_tmp_paths test/test_*.c); then
+    echo "PASS: every suite has its own directories under /tmp"
+else
+    echo "$TMP_PATHS"
+    echo "FAIL: suites run in parallel and would share a path under /tmp"
+    exit 1
+fi
 
 PASS=0
 FAIL=0
@@ -340,8 +384,8 @@ run_ids_integration() {
 # ── Parallel suite runs (TEST-SPEED-01 part 2) ─────────────────────────────
 # Suites run MMAPQ_TEST_JOBS at a time, each into its own log and exit-code
 # file under $OBJ_ROOT/runs/<label>; the loops below report them in TESTS
-# order, as before. Different suites never share a path under /tmp (checked
-# by tracing every suite's file system calls), but a suite uses the SAME
+# order, as before. Different suites never share a path under /tmp
+# (check_tmp_paths), but a suite uses the SAME
 # paths in both loops, so a suite's normal and release runs must not
 # overlap. The exception is test_crash_composition, which uses a
 # per-process directory: both of its runs start first,

@@ -34,7 +34,7 @@
 
 /* ── Test configuration ──────────────────────────────────────────────────── */
 
-static const char    *DIR        = "/tmp";
+static const char    *DIR        = "/tmp/mmapq_indexed_queue";
 static const char    *QUEUE      = "mmap_test_iq";
 /* CAND-38: 32768 is the smallest legal region (one 32 KB header block). */
 static const int32_t  REGION_SZ  = 32768;
@@ -59,7 +59,7 @@ static void cleanup(void)
 void setUp(void)
 {
     cleanup();
-    mkdir("/tmp/mmap_test_iq", 0775);
+    mkdir("/tmp/mmapq_indexed_queue/mmap_test_iq", 0775);
     int rc_rt = mmapq_runtime_region_mapper(&rt);
     TEST_ASSERT_EQUAL_INT(0, rc_rt);
     TEST_ASSERT_NOT_NULL(rt);
@@ -158,7 +158,7 @@ void test_poll_end_of_stream_when_empty(void)
 
 void test_poller_before_queue_retries(void)
 {
-    const char *poll_dir  = "/tmp";
+    const char *poll_dir  = "/tmp/mmapq_indexed_queue";
     const char *poll_name = "mmap_test_iq_poller_before";
     char cleanup_cmd[512];
     snprintf(cleanup_cmd, sizeof(cleanup_cmd), "rm -rf %s/%s", poll_dir, poll_name);
@@ -1637,7 +1637,7 @@ void test_uncommitted_gap_undershoot_is_corrupt(void)
     TEST_ASSERT_EQUAL_INT64(1, commit_msg(a, 2));
     mmapq_indexed_appender_close(a);
 
-    int fd = open("/tmp/mmap_test_iq/payload_0_0", O_WRONLY);
+    int fd = open("/tmp/mmapq_indexed_queue/mmap_test_iq/payload_0_0", O_WRONLY);
     TEST_ASSERT_GREATER_THAN_INT(0, fd);
     int32_t zero = 0;
     TEST_ASSERT_EQUAL_INT(sizeof(zero), pwrite(fd, &zero, sizeof(zero), 72));
@@ -1664,7 +1664,7 @@ void test_uncommitted_gap_overshoot_is_corrupt(void)
     TEST_ASSERT_EQUAL_INT64(1, commit_msg(a, 2));
     mmapq_indexed_appender_close(a);
 
-    int fd = open("/tmp/mmap_test_iq/payload_0_0", O_WRONLY);
+    int fd = open("/tmp/mmapq_indexed_queue/mmap_test_iq/payload_0_0", O_WRONLY);
     TEST_ASSERT_GREATER_THAN_INT(0, fd);
     int32_t inflated = 100;
     TEST_ASSERT_EQUAL_INT(sizeof(inflated), pwrite(fd, &inflated, sizeof(inflated), 72));
@@ -2367,7 +2367,7 @@ void test_meta_schema_mismatch_refused(void)
 
     /* Patch schema_version to 99 */
     char path[512];
-    snprintf(path, sizeof(path), "/tmp/%s/meta", QUEUE);
+    snprintf(path, sizeof(path), "/tmp/mmapq_indexed_queue/%s/meta", QUEUE);
     int32_t bad = 99;
     FILE *f = fopen(path, "r+b");
     if (f) {
@@ -2405,7 +2405,7 @@ void test_meta_fixed8_refused(void)
 
     /* Patch byte at offset 25 to 1 (QUEUE_TYPE_FIXED8) */
     char path[512];
-    snprintf(path, sizeof(path), "/tmp/%s/meta", QUEUE);
+    snprintf(path, sizeof(path), "/tmp/mmapq_indexed_queue/%s/meta", QUEUE);
     uint8_t qt = QUEUE_TYPE_FIXED8;
     FILE *f = fopen(path, "r+b");
     if (f) {
@@ -3872,7 +3872,7 @@ void test_c38_create_accepts_non_pow2_file_multiple(void)
  * with SIGBUS on the NULL-runtime (sync) path. The async runtime pre-extends
  * the file, so it never fires there (control, green on both trees). */
 
-#define CCE_DIR    "/tmp"
+#define CCE_DIR    "/tmp/mmapq_indexed_queue"
 #define CCE_QUEUE  "mmap_test_iq_c51e_re"
 #define CCE_REGION 32768
 #define CCE_FILE   (32768 * 2)   /* two regions per file: 32768 is IN-FILE */
@@ -4348,8 +4348,8 @@ void test_min_ring_size_valid_regions_power_of_two_and_span(void)
  * on it is a queue of its own — same entries at the same indexes, the
  * killed writer's lane still taken (as in the original), appendable, and
  * independent of the original. */
-#define QC_SRC   "/tmp/mmap_test_qcopy_src"
-#define QC_DST   "/tmp/mmap_test_qcopy_dst"
+#define QC_SRC   "/tmp/mmapq_indexed_queue/mmap_test_qcopy_src"
+#define QC_DST   "/tmp/mmapq_indexed_queue/mmap_test_qcopy_dst"
 #define QC_FILE  (32768LL * 2)
 
 static void qc_cleanup(void)
@@ -4445,6 +4445,7 @@ void test_copy_of_a_stopped_queue_is_a_queue(void)
 
 int main(void)
 {
+    mkdir(DIR, 0775);   /* this suite's own; suites run in parallel */
     UNITY_BEGIN();
 
     RUN_TEST(test_read_and_poll_reject_payload_beyond_mapping);
@@ -4581,5 +4582,6 @@ int main(void)
     RUN_TEST(test_min_ring_size_invalid_region_returns_default);
     RUN_TEST(test_min_ring_size_valid_regions_power_of_two_and_span);
 
+    rmdir(DIR);
     return UNITY_END();
 }
