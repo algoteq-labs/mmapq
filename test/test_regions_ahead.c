@@ -332,17 +332,22 @@ static void test_a_step_back_keeps_the_order_of_the_regions_ahead(void)
     TEST_ASSERT_EQUAL_INT(0, mmapq_indexed_batch_queue_create_appender(q, &a));
     TEST_ASSERT_EQUAL_INT64(4, settled(1, 1, 4));
     TEST_ASSERT_EQUAL_INT(0, mmapq_indexed_batch_appender_start_batch_checked(a, &m));
-    atomic_store(&hold_writer_region, 5);                /* asked for from region 1 */
-    for (int i = 0; i < 3 * PER_REGION + 10; i++) TEST_ASSERT_GREATER_OR_EQUAL_INT32(0, mmapq_mutable_batch_append(m, kilobyte, sizeof kilobyte));
-    for (int i = 0; i < 5000 && atomic_load(&hold_writer_region) != -2; i++) usleep(1000);
+    /* Region 5 is asked for from region 1. Wait there until the thread is held:
+     * a scan that the writer overtakes looks further ahead at each step and can
+     * serve region 6 before 5. The order is a hint, so that is allowed. */
+    atomic_store(&hold_writer_region, 5);
+    int i = 0;
+    for (; i < PER_REGION + 10; i++) TEST_ASSERT_GREATER_OR_EQUAL_INT32(0, mmapq_mutable_batch_append(m, kilobyte, sizeof kilobyte));
+    for (int ms = 0; ms < 5000 && atomic_load(&hold_writer_region) != -2; ms++) usleep(1000);
     TEST_ASSERT_EQUAL_INT64(-2, atomic_load(&hold_writer_region));
+    for (; i < 3 * PER_REGION + 10; i++) TEST_ASSERT_GREATER_OR_EQUAL_INT32(0, mmapq_mutable_batch_append(m, kilobyte, sizeof kilobyte));
     TEST_ASSERT_EQUAL_INT64(0, mmapq_mutable_batch_complete(m));
     int from = atomic_load(&map_count);                  /* regions 6 and 7 wait */
     atomic_store(&hold_writer_region, -1);
     TEST_ASSERT_EQUAL_INT64(7, settled(1, 1, 7));
     int64_t order[2] = { -1, -1 }; int n = 0;
-    for (int i = from, end = atomic_load(&map_count); i < end && n < 2; i++)
-        if (maps[i].rw && maps[i].payload) order[n++] = maps[i].region;
+    for (int k = from, end = atomic_load(&map_count); k < end && n < 2; k++)
+        if (maps[k].rw && maps[k].payload) order[n++] = maps[k].region;
     TEST_ASSERT_EQUAL_INT64(6, order[0]);
     TEST_ASSERT_EQUAL_INT64(7, order[1]);
     mmapq_test_hook_set_async_map_process_pre(NULL);
