@@ -626,8 +626,16 @@ static int64_t now_ns(void)
 
 typedef int (*FaultWrite)(void *ctx, int64_t i);
 
+/* The producer lost the processor for longer than this: it goes on at its rate
+ * instead of catching up. The library keeps about 20 ms of writing ready, and a
+ * burst goes past that and faults on every page: 250 ms held up made 400 faults
+ * more, and the count then says how busy the machine was. */
+#define FAULT_HELD_UP_NS 10000000LL
+static int64_t held_up_ns;
+
 /* Paced writes under the flusher. Returns the producer's minor faults; *count
- * gets the number of messages written. */
+ * gets the number of messages written, held_up_ns the time it did not make up
+ * for (at most one run's length, so that the test ends). */
 static long paced_faults(FaultWrite write_one, void *ctx, int64_t *count)
 {
     int dfd = open(FAULT_DIR, O_RDONLY | O_DIRECTORY);
@@ -637,7 +645,14 @@ static long paced_faults(FaultWrite write_one, void *ctx, int64_t *count)
     TEST_ASSERT_EQUAL_INT(0, pthread_create(&th, NULL, flusher, &dfd));
     long before = thread_minflt();
     int64_t start = now_ns(), i = 0, t;
+    held_up_ns = 0;
     while ((t = now_ns() - start) < FAULT_RUN_NS) {
+        int64_t late = t - i * (1000000000LL / FAULT_RATE);
+        if (late > FAULT_HELD_UP_NS && held_up_ns < FAULT_RUN_NS) {
+            held_up_ns += late;
+            start += late;
+            continue;
+        }
         int64_t due = t * FAULT_RATE / 1000000000LL;
         if (i >= due) { usleep(100); continue; }
         while (i < due) { if (write_one(ctx, i) != 0) break; i++; }
@@ -742,7 +757,7 @@ static void check_retouch_prevents_faults(int batch)
     mmapq_runtime_destroy(rt);
     fault_cleanup();
     long pages = (long)(n * FAULT_RECORD / sysconf(_SC_PAGESIZE));
-    printf("NOTE: re-touch faults (%s): queue %ld faults over %ld pages, limit under %ld\n", batch ? "batch" : "single", faults, pages, (pages + 9) / 10);
+    printf("NOTE: re-touch faults (%s): queue %ld faults over %ld pages, limit under %ld, held up %ld ms\n", batch ? "batch" : "single", faults, pages, (pages + 9) / 10, (long)(held_up_ns / 1000000));
     TEST_ASSERT_GREATER_THAN_INT64_MESSAGE(FAULT_RATE, n, "the producer fell far behind: the test proves nothing");
     TEST_ASSERT_TRUE_MESSAGE(faults * 10 < pages, "the producer faulted on a tenth or more of its pages: the re-touch is not keeping them writable");
 }
