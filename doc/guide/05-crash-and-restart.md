@@ -167,3 +167,47 @@ Recovery detects; it does not repair. The remediation is always the same:
 recreate the queue, restoring any needed history from the export format
 ([chapter 7](07-export-import-migration.md)). Queues are transport plus
 recent history; long-term data belongs in exports or a database.
+
+### Meta files cut short by a kill, up to 0.2.x
+
+Up to 0.2.x a queue or an appender wrote its new meta file in several steps. A
+process killed in between left a file that later versions still refuse. Since
+0.3.0 the file is written in one step. The library does not repair such a file,
+but it can be removed by hand if nothing was written behind it.
+
+**Stop every process that uses the queue first**, and check before you delete.
+
+**One appender.** The killed process still holds the ID, so the first error is
+`MMAPQ_EIDCONFLICT`. Release the ID with the
+[`--unset` procedure](#the---unset-restart-procedure) above. If the meta file is
+damaged, the ID is then refused with `MMAPQ_ECORRUPT`, or its appender opens but
+listing its uncommitted messages is refused with `MMAPQ_ECORRUPT`. Other
+appenders and all readers work. For ID 7 of the queue `/data/orders`:
+
+```
+cd /data/orders
+ls payload_7_*
+cat payload_7_* | tr -d '\0' | wc -c
+```
+
+- There are no such files, or `payload_7_0` is there and the count is 0: the
+  queue holds no message of this appender, or none any more. Delete
+  `appender_meta_7` and nothing else. The next appender with this ID creates it
+  again.
+- Anything else: messages of it may still be there. Do not delete the file. Committed messages can
+  still be read, so export them and recreate the queue as above.
+
+**The whole queue.** Every open is refused with `MMAPQ_ESCHEMA` or
+`MMAPQ_ECORRUPT`, or the queue works but archiving returns `MMAPQ_EINVAL`
+although it was created as archivable:
+
+```
+cd /data/orders
+ls header_*
+cat header_* payload_* | tr -d '\0' | wc -c
+```
+
+- There are no such files, or `header_0` is there and the count is 0: the queue
+  holds no message. Delete the directory and create the queue again.
+- Anything else: do not delete it. If the queue still opens, export it and import
+  it into a new one. If it does not, recreate it from an earlier export.
