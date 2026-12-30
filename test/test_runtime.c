@@ -318,7 +318,8 @@ void test_deregister_executable(void)
     CountingExec *ce = counting_exec_create(1);
     mmapq_runtime_register(rt, &ce->exec);
 
-    usleep(5000);  /* let it execute */
+    /* Let it execute. On a busy machine the thread may not get a turn in 5 ms. */
+    for (int ms = 0; ms < 5000 && atomic_load(&ce->execute_count) < 1; ms++) usleep(1000);
 
     /* Use mmapq_runtime_unregister_and_wait — blocks until runtime thread confirms
      * it has finished with ce->exec. No racy sleep required. */
@@ -357,7 +358,7 @@ void test_unregister_and_wait_safe_free(void)
     /* Verify runtime still runs (can register a new executable) */
     CountingExec *ce2 = counting_exec_create(1);
     mmapq_runtime_register(rt, &ce2->exec);
-    usleep(5000);
+    for (int ms = 0; ms < 5000 && atomic_load(&ce2->execute_count) < 1; ms++) usleep(1000);
     TEST_ASSERT_GREATER_OR_EQUAL_INT(1, atomic_load(&ce2->execute_count));
     TEST_ASSERT_GREATER_OR_EQUAL_INT(5, final_count);
     mmapq_runtime_unregister_and_wait(rt, &ce2->exec);
