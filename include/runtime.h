@@ -59,8 +59,10 @@
  *   other thread of the process that calls mmap() or munmap(), so a queue
  *   that maps synchronously or on another runtime too. Only a separate
  *   process rules that out.
- *   Must not call unregister() on a different MmapqExecutable.
- *   May call unregister(self) to deregister itself from within execute().
+ *   May call unregister(self) to deregister itself from within execute(),
+ *   also while the MmapqRuntime closes, and free itself afterwards if it then
+ *   returns 0 or more. To remove a different MmapqExecutable, call
+ *   mmapq_runtime_unregister_and_wait().
  *
  * close():
  *   Called when the MmapqRuntime is shutting down, or when execute() throws.
@@ -189,35 +191,47 @@ int mmapq_runtime_register(MmapqRuntime *rt, MmapqExecutable *exec);
  * place with a no-op executable instead (see runtime.c). Callers may
  * continue to close/free the target unconditionally.
  *
- * Returns 1 on success, 0 if not found or MmapqRuntime is closed.
+ * While the MmapqRuntime closes it still works: the runtime thread finishes
+ * its iteration first, and the shutdown then calls close() only on what is
+ * left in the list.
+ *
+ * Returns 1 on success, 0 if the shutdown is over (every executable that was
+ * left has been closed).
  */
 int mmapq_runtime_unregister(MmapqRuntime *rt, MmapqExecutable *exec);
 
 /**
  * mmapq_runtime_unregister_and_wait — safely unregister from any thread.
  *
- * May be called from any thread, including the calling thread.
- * Blocks until the runtime thread has finished executing the target
- * MmapqExecutable for the last time and removed it from the poll list.
- * After this returns, the caller may safely free exec and its ctx.
+ * May be called from any thread, including the MmapqRuntime thread.
+ * Blocks until the runtime thread has finished with the target
+ * MmapqExecutable and will not call it again. After this returns, the caller
+ * may free exec and its ctx, with one exception: a close that timed out (see
+ * below).
  *
- * Implementation: registers a small helper MmapqExecutable that performs the
- * unregistration from the runtime thread (satisfying the runtime-thread-only
- * constraint of mmapq_runtime_unregister), then signals completion via an atomic.
- * The calling thread spins with mmapq_spin_hint until the signal is set.
- *
- * This is the safe public API for cross-thread lifecycle management.
  * Prefer this over raw mmapq_runtime_unregister() for any external caller.
  *
- * If rt is already closed, returns immediately WITHOUT effect: the
- * target may still be registered. If the runtime's close timed out
- * (mmapq_runtime_close returned MMAPQ_ETIMEDOUT), the detached runtime
- * thread may still drain and call close() on registered executables —
- * the "caller may safely free" guarantee above does NOT hold on that
- * path; do not free exec or its ctx after a timed-out close. On that
- * path this function may also block for as long as the stuck executable
- * runs: the wait completes only when the detached thread resumes and
- * drains.
+ * It needs the MmapqRuntime thread to go on. So an execute() or close() must
+ * not wait for another thread that is in this call or may still make it, for
+ * example by joining a worker that unregisters something on its way out: the
+ * two wait for each other, and a close then times out. Stop such threads before
+ * you close the runtime.
+ *
+ * On the MmapqRuntime thread, that is from an execute() or close(), it
+ * removes the target at once and does not wait. The target is not run again,
+ * not in the current iteration either.
+ *
+ * While the runtime closes, it waits until the shutdown is done with the
+ * target. The target's close() may have been called by then, as for every
+ * executable the shutdown finds registered. If the shutdown is over, it
+ * returns at once.
+ *
+ * If the close times out (mmapq_runtime_close() returns MMAPQ_ETIMEDOUT)
+ * because an executable is stuck, it stops waiting. The detached runtime
+ * thread may still run the target or call its close(), so do not free exec or
+ * its ctx then. This function returns nothing: check the result of
+ * mmapq_runtime_close(). As long as nobody closes the runtime, it waits for as
+ * long as the stuck executable runs.
  */
 void mmapq_runtime_unregister_and_wait(MmapqRuntime *rt, MmapqExecutable *exec);
 

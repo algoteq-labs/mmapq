@@ -228,6 +228,13 @@ int  mmapqi_wpe_reserve_enospc_fires(const char *file_path, int64_t position);
  * check that the runtime is open and before it takes the lock, so a test can
  * close the runtime in between. NULL disarms. */
 void mmapq_test_hook_set_runtime_register_pre(void (*fn)(void));
+
+/* Called in mmapq_runtime_unregister_and_wait() on a thread with the id of the
+ * runtime thread, before the target is removed. NULL disarms it. */
+void mmapq_test_hook_set_runtime_unregister_own_pre(void (*fn)(void));
+/* Called there on any other thread, once its helper is registered and before it
+ * waits. NULL disarms it. */
+void mmapq_test_hook_set_runtime_unregister_waiting(void (*fn)(void));
 #define C59_HOOK_HEADER_NOT_FOUND_NOTE() mmapqi_c59_header_not_found_note()
 /* POLL-ARCH-01 archive-race pins. The seam setter installs a
  * process-global callback (NULL disarms); the fire entry is invoked from

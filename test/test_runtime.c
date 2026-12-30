@@ -877,6 +877,291 @@ void test_mmapq_version_string_matches_macros(void)
 
 /* ── C-02: close with a wedged executable ───────────────────────────────────── */
 
+/* ── Shutdown while tasks remove themselves or each other ─────────────────── */
+
+/* Holds the runtime thread in execute() at every iteration until the test
+ * lets it through, so the test decides what the thread runs after a close has
+ * begun. gate_open() lets every later iteration through as well. */
+typedef struct {
+    atomic_int      entered;
+    atomic_int      allowed;
+    MmapqExecutable exec;
+} Gate;
+
+static int gate_execute(MmapqExecutable *self)
+{
+    Gate *g = (Gate *)self->ctx;
+    int n = atomic_fetch_add(&g->entered, 1) + 1;
+    while (atomic_load(&g->allowed) < n) sched_yield();
+    return 0;
+}
+static void gate_close(MmapqExecutable *self) { (void)self; }
+static void gate_register(Gate *g, MmapqRuntime *r)
+{
+    atomic_store(&g->entered, 0);
+    atomic_store(&g->allowed, 0);
+    g->exec = (MmapqExecutable){ gate_execute, gate_close, g };
+    TEST_ASSERT_EQUAL_INT(1, mmapq_runtime_register(r, &g->exec));
+    while (atomic_load(&g->entered) < 1) sched_yield();
+}
+/* On return the thread is held in the next iteration, whose list has every
+ * executable registered so far. */
+static void gate_step(Gate *g)
+{
+    int n = atomic_fetch_add(&g->allowed, 1) + 1;
+    while (atomic_load(&g->entered) <= n) sched_yield();
+}
+static void gate_open(Gate *g) { atomic_store(&g->allowed, 1 << 30); }
+
+static void *close_the_runtime_given(void *r)
+{ return (void *)(intptr_t)mmapq_runtime_close((MmapqRuntime *)r); }
+
+/* A close has begun and the runtime thread is still held in the gate. */
+static pthread_t begin_close(MmapqRuntime *r)
+{
+    pthread_t t;
+    TEST_ASSERT_EQUAL_INT(0, pthread_create(&t, NULL, close_the_runtime_given, r));
+    while (!mmapq_runtime_is_closed(r)) sched_yield();
+    return t;
+}
+
+static int within_5s(atomic_int *flag)
+{
+    for (int ms = 0; ms < 5000 && !atomic_load(flag); ms++) usleep(1000);
+    return atomic_load(flag);
+}
+
+/* A one-shot removes itself in execute(), and its owner may free it there. The
+ * removal had no effect once a close had begun, and the shutdown then called
+ * close() on the freed one-shot. */
+static int one_shot_execute(MmapqExecutable *self)
+{
+    CountingExec *ce = (CountingExec *)self->ctx;
+    atomic_fetch_add(&ce->execute_count, 1);
+    mmapq_runtime_unregister(rt, self);
+    return 1;
+}
+void test_one_shot_that_runs_after_close_began_is_not_closed(void)
+{
+    Gate gate;
+    gate_register(&gate, rt);
+    CountingExec *shot = counting_exec_create(0);
+    CountingExec *target = counting_exec_create(0);
+    shot->exec.execute = one_shot_execute;
+    TEST_ASSERT_EQUAL_INT(1, mmapq_runtime_register(rt, &shot->exec));
+    TEST_ASSERT_EQUAL_INT(1, mmapq_runtime_register(rt, &target->exec));
+    /* The library's own one-shots, which free themselves: for ASan. */
+    MmapqExecutable *dereg = NULL;
+    TEST_ASSERT_EQUAL_INT(0, mmapq_deregister_executable_create_with_free(rt, &target->exec, malloc(1), &dereg));
+    TEST_ASSERT_EQUAL_INT(1, mmapq_runtime_register(rt, dereg));
+    TEST_ASSERT_EQUAL_INT(0, mmapq_runtime_set_affinity(rt, first_allowed_cpu()));
+    gate_step(&gate);
+
+    pthread_t closing = begin_close(rt);
+    gate_open(&gate);
+    pthread_join(closing, NULL);
+    TEST_ASSERT_EQUAL_INT(1, atomic_load(&shot->execute_count));
+    TEST_ASSERT_EQUAL_INT(0, atomic_load(&shot->close_count));
+    TEST_ASSERT_EQUAL_INT(0, atomic_load(&target->close_count));
+    mmapq_runtime_destroy(rt);
+    rt = NULL;
+    free(shot); free(target);
+}
+
+/* execute() < 0 closes the executable; the shutdown closed it once more. */
+void test_failed_executable_is_closed_once_after_close_began(void)
+{
+    Gate gate;
+    gate_register(&gate, rt);
+    CountingExec *failing = counting_exec_create(-1);
+    TEST_ASSERT_EQUAL_INT(1, mmapq_runtime_register(rt, &failing->exec));
+    gate_step(&gate);
+
+    pthread_t closing = begin_close(rt);
+    gate_open(&gate);
+    pthread_join(closing, NULL);
+    TEST_ASSERT_EQUAL_INT(1, atomic_load(&failing->execute_count));
+    TEST_ASSERT_EQUAL_INT(1, atomic_load(&failing->close_count));
+    mmapq_runtime_destroy(rt);
+    rt = NULL;
+    free(failing);
+}
+
+typedef struct {
+    MmapqRuntime *r;
+    CountingExec *target;
+    atomic_int    calling, returned;
+    int           closes_seen, runs_seen;
+} WaitCall;
+
+static void *wait_call(void *arg)
+{
+    WaitCall *w = (WaitCall *)arg;
+    atomic_store(&w->calling, 1);
+    mmapq_runtime_unregister_and_wait(w->r, &w->target->exec);
+    w->closes_seen = atomic_load(&w->target->close_count);
+    w->runs_seen   = atomic_load(&w->target->execute_count);
+    atomic_store(&w->returned, 1);
+    return NULL;
+}
+
+/* Called once a close has begun: it returned at once, while the runtime thread
+ * still had the target to run and to close. */
+void test_unregister_and_wait_waits_after_close_began(void)
+{
+    Gate gate;
+    gate_register(&gate, rt);
+    CountingExec *target = counting_exec_create(0);
+    TEST_ASSERT_EQUAL_INT(1, mmapq_runtime_register(rt, &target->exec));
+    gate_step(&gate);
+    pthread_t closing = begin_close(rt), waiting;
+
+    WaitCall w = { .r = rt, .target = target };
+    TEST_ASSERT_EQUAL_INT(0, pthread_create(&waiting, NULL, wait_call, &w));
+    while (!atomic_load(&w.calling)) sched_yield();
+    usleep(50000);
+    int returned_early = atomic_load(&w.returned);
+    gate_open(&gate);
+    pthread_join(waiting, NULL);
+    pthread_join(closing, NULL);
+    TEST_ASSERT_EQUAL_INT(0, returned_early);
+    TEST_ASSERT_EQUAL_INT(1, w.closes_seen);
+    TEST_ASSERT_EQUAL_INT(w.runs_seen, atomic_load(&target->execute_count));
+    TEST_ASSERT_EQUAL_INT(1, atomic_load(&target->close_count));
+
+    /* The runtime is closed now: nothing to wait for. */
+    mmapq_runtime_unregister_and_wait(rt, &target->exec);
+    TEST_ASSERT_EQUAL_INT(1, atomic_load(&target->close_count));
+    mmapq_runtime_destroy(rt);
+    rt = NULL;
+    free(target);
+}
+
+/* On the runtime's own thread it waited for itself for ever. The target stands
+ * behind the caller in the list the thread is going through, and is gone when
+ * the call returns: it must not run again, not in this iteration either. */
+static CountingExec *own_target;
+static atomic_int    own_returned;
+static int own_thread_execute(MmapqExecutable *self)
+{
+    (void)self;
+    if (own_target == NULL) return 0;
+    mmapq_runtime_unregister_and_wait(rt, &own_target->exec);
+    int runs = atomic_load(&own_target->execute_count);
+    memset(own_target, 0, sizeof *own_target);   /* a run would call NULL */
+    free(own_target);
+    own_target = NULL;
+    atomic_store(&own_returned, runs + 1);
+    return 1;
+}
+void test_unregister_and_wait_on_the_runtime_thread(void)
+{
+    static MmapqExecutable caller = { own_thread_execute, gate_close, NULL };
+    Gate gate;
+    gate_register(&gate, rt);
+    own_target = counting_exec_create(0);
+    atomic_store(&own_returned, 0);
+    TEST_ASSERT_EQUAL_INT(1, mmapq_runtime_register(rt, &caller));
+    TEST_ASSERT_EQUAL_INT(1, mmapq_runtime_register(rt, &own_target->exec));
+    CountingExec *behind = counting_exec_create(0);
+    TEST_ASSERT_EQUAL_INT(1, mmapq_runtime_register(rt, &behind->exec));
+    gate_open(&gate);
+    int returned = within_5s(&own_returned);
+    if (!returned) rt = NULL;   /* the thread hangs: leave the runtime alone */
+    TEST_ASSERT_EQUAL_INT(1, returned);
+    int before = atomic_load(&behind->execute_count);
+    for (int ms = 0; ms < 5000 && atomic_load(&behind->execute_count) < before + 3; ms++) usleep(1000);
+    TEST_ASSERT_GREATER_OR_EQUAL_INT(before + 3, atomic_load(&behind->execute_count));
+    mmapq_runtime_destroy(rt);
+    rt = NULL;
+    free(behind);
+}
+
+#ifdef MMAPQ_TEST_HOOKS
+/* The owner destroys the runtime while another thread is still on its way out
+ * of the wait: the waiter must not touch the freed runtime (ASan, TSan). The
+ * destroy comes after the waiter has registered its helper: a call that starts
+ * on a freed runtime would be the test's own mistake. */
+static atomic_int waiter_is_waiting;
+static void note_waiting(void) { atomic_store(&waiter_is_waiting, 1); }
+void test_unregister_and_wait_while_the_runtime_is_destroyed(void)
+{
+    mmapq_test_hook_set_runtime_unregister_waiting(note_waiting);
+    for (int i = 0; i < 200; i++) {
+        MmapqIdleStrategy *idle = NULL;
+        MmapqRuntime *r = NULL;
+        TEST_ASSERT_EQUAL_INT(0, mmapq_idle_strategy_busy_spin_create(&idle));
+        TEST_ASSERT_EQUAL_INT(0, mmapq_runtime_create("uw-destroy", idle,
+            MMAPQ_RUNTIME_DEFAULT_CLOSE_TIMEOUT_NS, NULL, NULL, &r));
+        Gate gate;
+        gate_register(&gate, r);
+        CountingExec *target = counting_exec_create(0);
+        TEST_ASSERT_EQUAL_INT(1, mmapq_runtime_register(r, &target->exec));
+        gate_step(&gate);
+        atomic_store(&waiter_is_waiting, 0);
+        WaitCall w = { .r = r, .target = target };
+        pthread_t waiting;
+        TEST_ASSERT_EQUAL_INT(0, pthread_create(&waiting, NULL, wait_call, &w));
+        while (!atomic_load(&waiter_is_waiting)) sched_yield();
+        gate_open(&gate);
+        mmapq_runtime_destroy(r);
+        pthread_join(waiting, NULL);
+        TEST_ASSERT_EQUAL_INT(1, atomic_load(&w.returned));
+        free(target);
+    }
+    mmapq_test_hook_set_runtime_unregister_waiting(NULL);
+}
+/* After a close a new thread often gets the id of the runtime thread. Its call
+ * goes the way of the runtime's own thread, and destroy() has to wait for it
+ * all the same. */
+static pthread_t  old_id;
+static atomic_int old_id_known, inside, destroyed, destroyed_too_early;
+static int note_id_execute(MmapqExecutable *self)
+{
+    (void)self;
+    if (!atomic_load(&old_id_known)) { old_id = pthread_self(); atomic_store(&old_id_known, 1); }
+    return 0;
+}
+static void stay_inside(void)
+{
+    atomic_store(&inside, 1);
+    for (int ms = 0; ms < 100 && !atomic_load(&destroyed); ms++) usleep(1000);
+    atomic_store(&destroyed_too_early, atomic_load(&destroyed));
+    if (atomic_load(&destroyed)) pthread_exit(NULL);   /* the runtime is gone */
+}
+static MmapqExecutable note_id = { note_id_execute, gate_close, NULL };
+static void *call_with_the_old_id(void *same)
+{
+    if (!pthread_equal(pthread_self(), old_id)) return NULL;
+    *(int *)same = 1;
+    mmapq_runtime_unregister_and_wait(rt, &note_id);
+    return NULL;
+}
+void test_destroy_waits_for_a_caller_with_the_id_of_the_runtime_thread(void)
+{
+    atomic_store(&old_id_known, 0); atomic_store(&inside, 0);
+    atomic_store(&destroyed, 0);    atomic_store(&destroyed_too_early, 0);
+    TEST_ASSERT_EQUAL_INT(1, mmapq_runtime_register(rt, &note_id));
+    TEST_ASSERT_EQUAL_INT(1, within_5s(&old_id_known));
+    TEST_ASSERT_EQUAL_INT(0, mmapq_runtime_close(rt));
+
+    mmapq_test_hook_set_runtime_unregister_own_pre(stay_inside);
+    pthread_t caller;
+    int same = 0;
+    TEST_ASSERT_EQUAL_INT(0, pthread_create(&caller, NULL, call_with_the_old_id, &same));
+    for (int ms = 0; ms < 1000 && !atomic_load(&inside); ms++) usleep(1000);
+    if (atomic_load(&inside)) {
+        mmapq_runtime_destroy(rt);
+        rt = NULL;
+        atomic_store(&destroyed, 1);
+    }
+    pthread_join(caller, NULL);
+    mmapq_test_hook_set_runtime_unregister_own_pre(NULL);
+    if (!same) TEST_MESSAGE("the new thread has another id here: the case was not reached");
+    TEST_ASSERT_EQUAL_INT(0, atomic_load(&destroyed_too_early));
+}
+#endif
+
 #ifndef __SANITIZE_THREAD__
 /* Excluded under TSan: the region-mapper singleton (acquired by
  * test_runtime_double_acquire) keeps its thread alive for the process
@@ -1134,6 +1419,56 @@ void test_unregister_and_wait_returns_after_joined_close(void)
     if (pid == 0) child_unregister_and_wait_joined_close();
     assert_child_exits_zero(pid);
 }
+
+/* Child body: a task is stuck in execute() and the close times out. The wait
+ * ends then, before the task does; it lasted as long as the task. The runtime
+ * thread goes on later and reaches the wait's helper, which must still be
+ * there (ASan). Exit codes: 0 = as it should be; 2 = setup failed; 3 = the
+ * close did not time out; 4 = the wait went on; 5 = a wait that starts after
+ * the timeout hung; 6 = the runtime thread did not go on. */
+static void child_unregister_and_wait_close_timed_out(void)
+{
+    static WedgedExec stuck, target;
+    static UwRace s;
+    MmapqRuntime *crt = child_runtime_with_wedged_exec("uw-timeout", slow_execute, &stuck);
+    s.rt = crt;
+    s.target.exec.execute = trivial_execute;
+    s.target.exec.close   = wedged_close;
+    s.target.exec.ctx     = &s.target;
+    if (mmapq_runtime_register(crt, &s.target.exec) != 1) _exit(2);
+    pthread_t w;
+    if (pthread_create(&w, NULL, unregister_waiter, &s) != 0) _exit(2);
+    usleep(50000);
+    target.exec.execute = trivial_execute;   /* behind the helper in the list */
+    target.exec.close   = wedged_close;
+    target.exec.ctx     = &target;
+    if (mmapq_runtime_register(crt, &target.exec) != 1) _exit(2);
+
+    if (mmapq_runtime_close(crt) != MMAPQ_ETIMEDOUT) _exit(3);
+    for (int i = 0; i < 3000 && !atomic_load(&s.waiter_returned); i++) usleep(1000);
+    if (!atomic_load(&s.waiter_returned)) _exit(4);
+    pthread_join(w, NULL);
+
+    atomic_store(&s.waiter_returned, 0);
+    if (pthread_create(&w, NULL, unregister_waiter, &s) != 0) _exit(2);
+    for (int i = 0; i < 3000 && !atomic_load(&s.waiter_returned); i++) usleep(1000);
+    if (!atomic_load(&s.waiter_returned)) _exit(5);
+    pthread_join(w, NULL);
+
+    atomic_store_explicit(&stuck.release, 1, memory_order_release);
+    for (int i = 0; i < 5000 && !atomic_load(&target.closed); i++) usleep(1000);
+    if (!atomic_load(&target.closed)) _exit(6);
+    usleep(50000);
+    _exit(0);
+}
+
+void test_unregister_and_wait_ends_when_the_close_times_out(void)
+{
+    pid_t pid = fork();
+    TEST_ASSERT(pid >= 0);
+    if (pid == 0) child_unregister_and_wait_close_timed_out();
+    assert_child_exits_zero(pid);
+}
 #endif /* __SANITIZE_THREAD__ */
 
 /* ── main ────────────────────────────────────────────────────────────────── */
@@ -1175,10 +1510,19 @@ int main(void)
     RUN_TEST(test_thread_set_affinity_of_pins_second_thread);
     RUN_TEST(test_thread_set_name_roundtrips);
     RUN_TEST(test_mmapq_version_string_matches_macros);
+    RUN_TEST(test_one_shot_that_runs_after_close_began_is_not_closed);
+    RUN_TEST(test_failed_executable_is_closed_once_after_close_began);
+    RUN_TEST(test_unregister_and_wait_waits_after_close_began);
+    RUN_TEST(test_unregister_and_wait_on_the_runtime_thread);
+#ifdef MMAPQ_TEST_HOOKS
+    RUN_TEST(test_unregister_and_wait_while_the_runtime_is_destroyed);
+    RUN_TEST(test_destroy_waits_for_a_caller_with_the_id_of_the_runtime_thread);
+#endif
 #ifndef __SANITIZE_THREAD__
     RUN_TEST(test_runtime_close_with_wedged_executable_returns);
     RUN_TEST(test_runtime_destroy_after_detach_no_uaf);
     RUN_TEST(test_unregister_and_wait_returns_after_joined_close);
+    RUN_TEST(test_unregister_and_wait_ends_when_the_close_times_out);
 #endif
     return UNITY_END();
 }

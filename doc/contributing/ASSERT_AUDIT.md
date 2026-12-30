@@ -11,9 +11,11 @@ committed_ranges.c with the extracted helpers.)
 internal/header_reader.h so the call disappears into both pollers; its
 WRAP_UNWRAPPED fatal assert moved with it — header_reader.c 2→1,
 header_reader.h 0→1, total unchanged.)
-Last verified: 2026-12-30 (the runtime's shutdown drain closes an executable
-registered while it runs — the site of runtime.c shifted; re-pinned, count and
+Last verified: 2026-12-30 (an executable can be unregistered until the runtime's
+shutdown drain is over — the site of runtime.c shifted; re-pinned, count and
 dispositions unchanged.
+Previously: 2026-12-30 (the drain closes an executable registered while it
+runs — the same site shifted.
 Previously: 2026-12-27 (the runtime thread creates the next header file,
 and one call wraps and says where the caller is — sites of three files
 shifted; re-pinned, count and dispositions unchanged.
@@ -220,7 +222,7 @@ Then by sync_peek, sites unchanged.)
 
 ### runtime.c — 1 (all I)
 
-Lines 593. Internal threading-contract check. (CAND-26: the
+Lines 615. Internal threading-contract check. (CAND-26: the
 unregister_and_wait helper-registration assert became a retry loop —
 allocation failure is transient and the function's contract leaves no
 room for giving up.)

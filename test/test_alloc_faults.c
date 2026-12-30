@@ -76,8 +76,11 @@ static _Atomic long   fail_nth;    /* ordinal mode: which calloc;
                                     * size mode: which match of fail_size */
 static _Atomic long   match_count;
 
+static _Thread_local int no_memory;   /* every calloc of this thread fails */
+
 void *__wrap_calloc(size_t n, size_t sz)
 {
+    if (no_memory) return NULL;
     if (atomic_load(&armed)) {
         if (atomic_load(&fail_size) != 0) {
             if (sz == atomic_load(&fail_size)) {
@@ -718,25 +721,58 @@ void test_waiting_deregister_register_alloc_fail_leaks_safely(void)
     TEST_ASSERT_EQUAL_INT(0, WEXITSTATUS(status));
 }
 
-/* unregister_and_wait site (runtime.c): the helper's registration failure is
- * transient — the function retries until it succeeds (or the runtime closes).
- * One injected failure → one retry → completion. */
+/* unregister_and_wait site (runtime.c): a failure to allocate the helper or to
+ * register it is retried. One injected failure → one retry → completion. */
 void test_unregister_and_wait_alloc_fail_retries(void)
 {
-    MmapqRuntime *rt = new_runtime();
-    ProbeExec p1; probe_init(&p1);
-    TEST_ASSERT_EQUAL_INT(1, mmapq_runtime_register(rt, &p1.exec));
-    spin_until_count(&p1, 1);
+    /* #1 the helper; #2-4 its register: ExecList node, items, FreeNode */
+    for (long nth = 1; nth <= 4; nth++) {
+        MmapqRuntime *rt = new_runtime();
+        ProbeExec p1; probe_init(&p1);
+        TEST_ASSERT_EQUAL_INT(1, mmapq_runtime_register(rt, &p1.exec));
+        spin_until_count(&p1, 1);
 
-    arm(1);   /* helper register's ExecList node calloc fails once */
-    mmapq_runtime_unregister_and_wait(rt, &p1.exec);
-    disarm();
+        arm(nth);
+        mmapq_runtime_unregister_and_wait(rt, &p1.exec);
+        disarm();
 
-    /* returned (no hang) and p1 is unregistered: count frozen */
-    assert_count_frozen(&p1);
+        /* returned (no hang) and p1 is unregistered: count frozen */
+        assert_count_frozen(&p1);
 
-    mmapq_runtime_close(rt);
-    mmapq_runtime_destroy(rt);
+        mmapq_runtime_close(rt);
+        mmapq_runtime_destroy(rt);
+    }
+}
+
+/* The failure lasts. The call goes on while the runtime is open, and returns
+ * once the shutdown is over, or destroy() would wait for it for ever. */
+typedef struct { MmapqRuntime *rt; MmapqExecutable *target; atomic_int returned; } NoMemoryWait;
+static void *wait_without_memory(void *arg)
+{
+    NoMemoryWait *w = (NoMemoryWait *)arg;
+    no_memory = 1;
+    mmapq_runtime_unregister_and_wait(w->rt, w->target);
+    no_memory = 0;
+    atomic_store(&w->returned, 1);
+    return NULL;
+}
+void test_unregister_and_wait_without_memory_ends_with_the_shutdown(void)
+{
+    static NoMemoryWait w;
+    static ProbeExec p1; probe_init(&p1);
+    w.rt = new_runtime();
+    w.target = &p1.exec;
+    atomic_store(&w.returned, 0);
+    TEST_ASSERT_EQUAL_INT(1, mmapq_runtime_register(w.rt, &p1.exec));
+    pthread_t t;
+    TEST_ASSERT_EQUAL_INT(0, pthread_create(&t, NULL, wait_without_memory, &w));
+    usleep(20000);
+    TEST_ASSERT_EQUAL_INT(0, atomic_load(&w.returned));
+    TEST_ASSERT_EQUAL_INT(0, mmapq_runtime_close(w.rt));
+    for (int ms = 0; ms < 5000 && !atomic_load(&w.returned); ms++) usleep(1000);
+    TEST_ASSERT_EQUAL_INT(1, atomic_load(&w.returned));   /* else it hangs: leave it alone */
+    pthread_join(t, NULL);
+    mmapq_runtime_destroy(w.rt);
 }
 
 /* ── D1d: consumption is total even on caller-error EINVAL ───────────────── */
@@ -990,6 +1026,7 @@ int main(void)
     RUN_TEST(test_waiting_deregister_alloc_fail_close_completes);
     RUN_TEST(test_waiting_deregister_register_alloc_fail_leaks_safely);
     RUN_TEST(test_unregister_and_wait_alloc_fail_retries);
+    RUN_TEST(test_unregister_and_wait_without_memory_ends_with_the_shutdown);
     RUN_TEST(test_ring_create_caller_error_eINVAL_consumes_mapper);
     RUN_TEST(test_alloc_faults_uncommitted_set_grow);
     RUN_TEST(test_alloc_faults_uncommitted_refill_growth);

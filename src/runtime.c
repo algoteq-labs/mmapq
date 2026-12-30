@@ -327,8 +327,10 @@ struct MmapqRuntime {
     pthread_mutex_t register_mutex;
     int             drained;   /* under register_mutex: the shutdown drain is over */
 
-    pthread_t    runtime_thread_id;
+    pthread_t    runtime_thread_id;   /* readable by any thread once thread_started is set */
     atomic_int   thread_started;
+    ExecList    *running;   /* the list the runtime thread is going through; its own */
+    atomic_int   waiters;   /* threads in unregister_and_wait(); destroy() waits for them */
 
     pthread_mutex_t close_mutex;
     pthread_cond_t  close_cond;
@@ -418,6 +420,16 @@ void mmapq_test_hook_set_runtime_register_pre(void (*fn)(void))
 {
     atomic_store(&register_pre_hook, fn);
 }
+static void (*_Atomic unregister_own_pre_hook)(void);
+void mmapq_test_hook_set_runtime_unregister_own_pre(void (*fn)(void))
+{
+    atomic_store(&unregister_own_pre_hook, fn);
+}
+static void (*_Atomic unregister_waiting_hook)(void);
+void mmapq_test_hook_set_runtime_unregister_waiting(void (*fn)(void))
+{
+    atomic_store(&unregister_waiting_hook, fn);
+}
 #endif
 
 static void *runtime_thread_fn(void *arg)
@@ -430,8 +442,8 @@ static void *runtime_thread_fn(void *arg)
      * calling it here too is harmless.
      */
 
-    atomic_store(&rt->thread_started, 1);
     rt->runtime_thread_id = pthread_self();
+    atomic_store(&rt->thread_started, 1);
 
     while (!atomic_load(&rt->closed)) {
         /* Drain superseded ExecLists queued by register/unregister calls.
@@ -448,14 +460,14 @@ static void *runtime_thread_fn(void *arg)
          * pushes the old list onto free_list, which drain_free_list() will
          * collect at the top of the NEXT iteration, after we are done with it.
          *
-         * INVARIANT: mmapq_runtime_unregister() must only be called at the top
-         * level of execute(), never while we are mid-iteration below.
-         * The deregister executable satisfies this — it calls unregister
-         * and returns immediately, so no nested iteration occurs.
+         * mmapq_runtime_unregister() also empties the target's slot in this
+         * snapshot (rt->running), so an executable that another one removed
+         * is not run later in the same iteration: its owner may have freed it.
          */
         ExecList *list      = atomic_load_explicit(&rt->exec_list, memory_order_acquire);
         int       count     = list->count;
         int       work_count = 0;
+        rt->running = list;
 
         for (int i = 0; i < count; i++) {
             MmapqExecutable *exec = list->items[i];
@@ -471,6 +483,7 @@ static void *runtime_thread_fn(void *arg)
         rt->idle->idle(rt->idle, work_count);
     }
 
+    rt->running = NULL;
     drain_executables(rt);
 
     pthread_mutex_lock(&rt->close_mutex);
@@ -507,6 +520,7 @@ int mmapq_runtime_create(
 
     atomic_store(&rt->closed,       0);
     atomic_store(&rt->refcount,     1);
+    atomic_store(&rt->waiters,      0);
     atomic_store(&rt->thread_done,  0);
     atomic_store(&rt->thread_started, 0);
     atomic_store(&rt->free_list, NULL);
@@ -542,6 +556,39 @@ int mmapq_runtime_create(
 
 /* ── register ────────────────────────────────────────────────────────────── */
 
+/* Install exec, also while the runtime closes, as long as the shutdown drain
+ * will still come to it. 0; MMAPQ_ENOMEM; MMAPQ_ECLOSED once the drain is over:
+ * every executable has been closed and the runtime thread runs none again. */
+static int install(MmapqRuntime *rt, MmapqExecutable *exec)
+{
+    pthread_mutex_lock(&rt->register_mutex);
+    if (rt->drained) {
+        pthread_mutex_unlock(&rt->register_mutex);
+        return MMAPQ_ECLOSED;
+    }
+
+    ExecList *old  = atomic_load_explicit(&rt->exec_list, memory_order_acquire);
+    ExecList *next = exec_list_add(old, exec);
+    if (next == NULL) { pthread_mutex_unlock(&rt->register_mutex); return MMAPQ_ENOMEM; }
+    FreeNode *node = calloc(1, sizeof(FreeNode));
+    if (node == NULL) {
+        exec_list_free(next);
+        pthread_mutex_unlock(&rt->register_mutex);
+        return MMAPQ_ENOMEM;
+    }
+    atomic_store_explicit(&rt->exec_list, next, memory_order_release);
+
+    /*
+     * Push old onto the runtime thread's free_list. The runtime thread drains
+     * free_list at the top of each iteration, after finishing the previous
+     * iteration, guaranteeing old is no longer being iterated when freed.
+     */
+    push_node_to_free(rt, node, old);
+
+    pthread_mutex_unlock(&rt->register_mutex);
+    return 0;
+}
+
 int mmapq_runtime_register(MmapqRuntime *rt, MmapqExecutable *exec)
 {
     if (rt == NULL || exec == NULL) return 0;
@@ -555,32 +602,7 @@ int mmapq_runtime_register(MmapqRuntime *rt, MmapqExecutable *exec)
     if (pre != NULL) pre();
 #endif
 
-    pthread_mutex_lock(&rt->register_mutex);
-    if (rt->drained) {   /* closed since the check above, and nothing runs the list any more */
-        pthread_mutex_unlock(&rt->register_mutex);
-        return 0;
-    }
-
-    ExecList *old  = atomic_load_explicit(&rt->exec_list, memory_order_acquire);
-    ExecList *next = exec_list_add(old, exec);
-    if (next == NULL) { pthread_mutex_unlock(&rt->register_mutex); return 0; }
-    FreeNode *node = calloc(1, sizeof(FreeNode));
-    if (node == NULL) {
-        exec_list_free(next);
-        pthread_mutex_unlock(&rt->register_mutex);
-        return 0;
-    }
-    atomic_store_explicit(&rt->exec_list, next, memory_order_release);
-
-    /*
-     * Push old onto the runtime thread's free_list. The runtime thread drains
-     * free_list at the top of each iteration, after finishing the previous
-     * iteration, guaranteeing old is no longer being iterated when freed.
-     */
-    push_node_to_free(rt, node, old);
-
-    pthread_mutex_unlock(&rt->register_mutex);
-    return 1;
+    return install(rt, exec) == 0;
 }
 
 /* ── unregister — MUST be called from MmapqRuntime thread ─────────────────────── */
@@ -594,11 +616,20 @@ int mmapq_runtime_unregister(MmapqRuntime *rt, MmapqExecutable *exec)
         "mmapq_runtime_unregister: must be called from the MmapqRuntime thread. "
         "Use mmapq_deregister_executable_create() for cross-thread unregistration.");
 
-    if (atomic_load(&rt->closed)) {
+    /* Not refused because a close has begun: the runtime thread finishes its
+     * iteration first, and what is still in the list then is closed by the
+     * drain. A one-shot that ran in that iteration has freed itself. */
+    pthread_mutex_lock(&rt->register_mutex);
+    if (rt->drained) {
+        pthread_mutex_unlock(&rt->register_mutex);
         return 0;
     }
 
-    pthread_mutex_lock(&rt->register_mutex);
+    if (rt->running != NULL) {   /* see runtime_thread_fn */
+        for (int i = 0; i < rt->running->count; i++) {
+            if (rt->running->items[i] == exec) rt->running->items[i] = &noop_executable;
+        }
+    }
 
     ExecList *old  = atomic_load_explicit(&rt->exec_list, memory_order_acquire);
     ExecList *next = exec_list_remove(old, exec);
@@ -853,6 +884,14 @@ void mmapq_runtime_destroy(MmapqRuntime *rt)
         return;
     }
 
+    /* The thread is joined, so nothing holds up a thread that is still in
+     * unregister_and_wait(). Let it finish with rt first. Sleep: a real-time
+     * thread that only yields never lets a lower one on the same CPU run. */
+    while (atomic_load_explicit(&rt->waiters, memory_order_acquire) > 0) {
+        struct timespec ts = { .tv_sec = 0, .tv_nsec = 20000 };
+        nanosleep(&ts, NULL);
+    }
+
     ExecList *list = atomic_load(&rt->exec_list);
     exec_list_free(list);
     drain_free_list(rt);
@@ -930,85 +969,101 @@ int mmapq_deregister_executable_create_with_free(
  * mmapq_runtime_unregister_and_wait — safe cross-thread unregistration
  * ═══════════════════════════════════════════════════════════════════════════ */
 
+/* On the heap, because the waiter can leave first: it gives up when the close
+ * has timed out, and the detached runtime thread may still come to the helper.
+ * The waiter and the runtime thread have one reference each; the last frees. */
 typedef struct {
     MmapqRuntime    *runtime;
     MmapqExecutable *target;
-    atomic_int  done;     /* set to 1 by runtime thread after unregistration */
+    atomic_int       refs;
     MmapqExecutable  self_exec;
 } UnregisterWaitImpl;
+
+static void unregister_wait_release(UnregisterWaitImpl *impl)
+{
+    if (atomic_fetch_sub_explicit(&impl->refs, 1, memory_order_acq_rel) == 1) free(impl);
+}
 
 static int unregister_wait_execute(MmapqExecutable *self)
 {
     UnregisterWaitImpl *impl = (UnregisterWaitImpl *)self->ctx;
-
-    /* Unregister the target — we are on the runtime thread so this is safe */
     mmapq_runtime_unregister(impl->runtime, impl->target);
-
-    /* Unregister ourselves */
     mmapq_runtime_unregister(impl->runtime, &impl->self_exec);
-
-    /* Signal the waiting caller thread */
-    atomic_store_explicit(&impl->done, 1, memory_order_release);
-
+    unregister_wait_release(impl);
     return 1;
 }
 
+/* The drain came to the helper before the poll loop did (CAND-24 5(b)). It
+ * closes in list order and the target was registered before the helper, so the
+ * target's close() has already returned. */
 static void unregister_wait_close(MmapqExecutable *self)
 {
-    UnregisterWaitImpl *impl = (UnregisterWaitImpl *)self->ctx;
-    /*
-     * Drain path (CAND-24 5(b)): the helper never ran — the runtime was
-     * closed first. Wake the waiter instead of letting it spin forever.
-     * Free-safety on the joined path: the drain closes executables in
-     * list order and the target was registered before this helper, so
-     * the target's close() has already run when done is observed — the
-     * "caller may safely free" guarantee holds. On the detached path the
-     * header's post-close rules apply (do not free after a timed-out
-     * close). impl stays stack/caller-owned — still not freed here.
-     * release pairs the waiter's acquire load, as in
-     * unregister_wait_execute.
-     */
-    atomic_store_explicit(&impl->done, 1, memory_order_release);
+    unregister_wait_release((UnregisterWaitImpl *)self->ctx);
+}
+
+/* Every access to rt is in here; the caller has counted itself in rt->waiters. */
+static void unregister_and_wait_counted(MmapqRuntime *rt, MmapqExecutable *exec)
+{
+    UnregisterWaitImpl *impl = NULL;
+
+    /* Returning early on an allocation failure would let the caller free a
+     * target that still runs: try again. The failure may last, so both ways out
+     * have to work without memory: a close that timed out, and a shutdown that
+     * is over (install() finds that too, but needs a helper). */
+    for (;;) {
+        if (mmapqi_runtime_thread_detached(rt)) { free(impl); return; }
+        if (impl == NULL) impl = calloc(1, sizeof *impl);
+        if (impl == NULL) {
+            pthread_mutex_lock(&rt->register_mutex);
+            int drained = rt->drained;
+            pthread_mutex_unlock(&rt->register_mutex);
+            if (drained) return;
+        } else {
+            impl->runtime   = rt;
+            impl->target    = exec;
+            impl->self_exec = (MmapqExecutable){ unregister_wait_execute, unregister_wait_close, impl };
+            atomic_store(&impl->refs, 2);
+            int rc = install(rt, &impl->self_exec);
+            if (rc == 0) break;
+            /* Drained: the target's close() has returned. */
+            if (rc == MMAPQ_ECLOSED) { free(impl); return; }
+        }
+        struct timespec ts = { .tv_sec = 0, .tv_nsec = 1000000 };
+        nanosleep(&ts, NULL);
+    }
+#ifdef MMAPQ_TEST_HOOKS
+    void (*waiting)(void) = atomic_load(&unregister_waiting_hook);
+    if (waiting != NULL) waiting();
+#endif
+
+    while (atomic_load_explicit(&impl->refs, memory_order_acquire) == 2 &&
+           !mmapqi_runtime_thread_detached(rt)) {
+        mmapq_spin_hint();
+    }
+    unregister_wait_release(impl);
 }
 
 void mmapq_runtime_unregister_and_wait(MmapqRuntime *rt, MmapqExecutable *exec)
 {
     if (rt == NULL || exec == NULL) return;
-    if (mmapq_runtime_is_closed(rt)) return;
 
-    /*
-     * Stack-allocate the helper — it must stay valid until done=1.
-     * The runtime thread sets done=1 as its last act before returning from
-     * unregister_wait_execute, so by the time this function returns the
-     * helper is no longer referenced by the runtime.
-     */
-    UnregisterWaitImpl impl;
-    impl.runtime              = rt;
-    impl.target               = exec;
-    atomic_store(&impl.done,  0);
-    impl.self_exec.execute    = unregister_wait_execute;
-    impl.self_exec.close      = unregister_wait_close;
-    impl.self_exec.ctx        = &impl;
+    /* Before the thread ids are compared: destroy() has to wait for every
+     * caller that is not the runtime thread. */
+    atomic_fetch_add_explicit(&rt->waiters, 1, memory_order_relaxed);
 
-    /* Register the helper — it will run on the runtime thread. Allocation
-     * failure is transient and this function's contract (does not return
-     * until the target is unregistered) leaves no room for giving up:
-     * retry with backoff until registration succeeds or the runtime
-     * closes (the closed early-return above covers the terminal case; a
-     * close racing the retry is re-checked here). */
-    while (!mmapq_runtime_register(rt, &impl.self_exec)) {
-        if (mmapq_runtime_is_closed(rt)) return;
-        mmapq_spin_hint();
-        struct timespec ts = { .tv_sec = 0, .tv_nsec = 1000000 };
-        nanosleep(&ts, NULL);
+    /* On the runtime's own thread there is nobody else to wait for. After a
+     * close a new thread can have the old thread's id: unregister() then finds
+     * the runtime drained and does nothing. */
+    if (pthread_equal(pthread_self(), rt->runtime_thread_id)) {
+#ifdef MMAPQ_TEST_HOOKS
+        void (*pre)(void) = atomic_load(&unregister_own_pre_hook);
+        if (pre != NULL) pre();
+#endif
+        mmapq_runtime_unregister(rt, exec);
+    } else {
+        unregister_and_wait_counted(rt, exec);
     }
-
-    /* Spin until the runtime thread signals completion */
-    while (!atomic_load_explicit(&impl.done, memory_order_acquire)) {
-        mmapq_spin_hint();
-    }
-
-    /* impl is stack-allocated — no free needed */
+    atomic_fetch_sub_explicit(&rt->waiters, 1, memory_order_release);   /* the last access to rt */
 }
 
 #define MAX_RUNTIME_INSTANCES 16
