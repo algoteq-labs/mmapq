@@ -284,6 +284,7 @@ static void test_overlong_path_is_eio(void)
 
 int main(void)
 {
+    mkdir(DIR, 0775);   /* the suite makes it in its own main(), which does not run here */
     UNITY_BEGIN();
     RUN_TEST(test_recovery);
     RUN_TEST(test_queue_meta_failure);
@@ -294,5 +295,6 @@ int main(void)
     RUN_TEST(test_failed_relist_deletes_nothing);
     RUN_TEST(test_unlink_failure_partway);
     RUN_TEST(test_overlong_path_is_eio);
+    rmdir(DIR);
     return UNITY_END();
 }
