@@ -117,7 +117,7 @@ unchanged.)
 
 ### file_mapper_single_rw.c — 7 (all I)
 
-Lines 87, 292-293, 382-384, 396. Internal dispatch null checks. (CAND-59:
+Lines 87, 292-293, 390-392, 404. Internal dispatch null checks. (CAND-59:
 shifted by the no_create field and the rw_init/rw_map rework; CAND-41:
 shifted by the errno-classifying rw_fail, the block reservation
 rw_reserve and its test hook, sites unchanged; WPE-ASYNC-ARM-RACE-01:
@@ -126,7 +126,8 @@ grow-only extension: shifted by the extension's test hook and its lock,
 sites unchanged; 0.3.0 map-time populate: shifted by the populate helper
 and the one-pass branch in rw_map, sites unchanged; 0.3.0 full disk
 without fallocate: shifted by check_blocks, its hook and the error return,
-sites unchanged.)
+and again by the refusal of a region that could not be checked, sites
+unchanged.)
 
 ### fixed_size_region.c — 3 (all I)
 

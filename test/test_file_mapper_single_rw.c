@@ -315,6 +315,55 @@ void test_rw_map_reports_unwritable_region(void)
     file_mapper_close(b); mmapqi_file_mapper_destroy(b);
     unlink(GROW_FILE);
 }
+
+/* Without fallocate the preparation is the only check that a region can be
+ * written. If it fails for another reason than a full disk, the region must not
+ * be handed out unchecked: a store to it could still raise SIGBUS. */
+static void test_rw_map_refuses_a_region_it_could_not_check(void)
+{
+    static const struct { int err; uintptr_t want; const char *what; } unchecked[] = {
+        { ENOMEM, FILE_MAPPER_IO_ERROR,     "ENOMEM" },
+        { EAGAIN, FILE_MAPPER_NULL_ADDRESS, "EAGAIN is tried again" },
+    };
+    FileMapper *m = NULL;
+    unlink(GROW_FILE);
+    TEST_ASSERT_EQUAL_INT(0, mmapqi_file_mapper_single_rw_create(
+        GROW_FILE, 16 * GROW_REGION, mmapqi_file_init_none, NULL, 0, &m));
+    uintptr_t addr;
+
+    /* The blocks are reserved: any region is safe, whatever the preparation says. */
+    mmapq_test_hook_set_populate_write_errno(ENOMEM);
+    addr = file_mapper_map(m, 0, GROW_REGION);
+    mmapq_test_hook_set_populate_write_errno(0);
+    TEST_ASSERT_TRUE_MESSAGE(file_mapper_is_address(addr), "a reserved region was refused");
+    file_mapper_unmap(m, addr, 0, GROW_REGION);
+
+    mmapq_test_hook_set_no_fallocate(1);
+    for (size_t i = 0; i < sizeof unchecked / sizeof unchecked[0]; i++) {
+        int64_t at = (int64_t)(i + 1) * GROW_REGION;
+        mmapq_test_hook_set_populate_write_errno(unchecked[i].err);
+        uintptr_t first = file_mapper_map(m, at, GROW_REGION);
+        uintptr_t retry = file_mapper_map(m, at, GROW_REGION);   /* the file is long enough now */
+        mmapq_test_hook_set_populate_write_errno(0);
+        addr = file_mapper_map(m, at, GROW_REGION);
+        if (first != unchecked[i].want || retry != unchecked[i].want || !file_mapper_is_address(addr))
+            mmapq_test_hook_set_no_fallocate(0);
+        TEST_ASSERT_TRUE_MESSAGE(first == unchecked[i].want, unchecked[i].what);
+        TEST_ASSERT_TRUE_MESSAGE(retry == unchecked[i].want, unchecked[i].what);
+        TEST_ASSERT_TRUE_MESSAGE(file_mapper_is_address(addr), "the map did not recover");
+        file_mapper_unmap(m, addr, at, GROW_REGION);
+    }
+
+    /* A kernel without the call: nothing can be checked there, and queues work as before. */
+    mmapq_test_hook_set_populate_write_errno(EINVAL);
+    addr = file_mapper_map(m, 4 * GROW_REGION, GROW_REGION);
+    mmapq_test_hook_set_populate_write_errno(0);
+    mmapq_test_hook_set_no_fallocate(0);
+    TEST_ASSERT_TRUE_MESSAGE(file_mapper_is_address(addr), "an old kernel can no longer write");
+    file_mapper_unmap(m, addr, 4 * GROW_REGION, GROW_REGION);
+    file_mapper_close(m); mmapqi_file_mapper_destroy(m);
+    unlink(GROW_FILE);
+}
 #endif
 
 /* ── main ────────────────────────────────────────────────────────────────── */
@@ -332,6 +381,7 @@ int main(void)
     RUN_TEST(test_rw_concurrent_growth_never_shrinks);
     RUN_TEST(test_rw_map_falls_back_without_populate_write);
     RUN_TEST(test_rw_map_reports_unwritable_region);
+    RUN_TEST(test_rw_map_refuses_a_region_it_could_not_check);
 #endif
     return UNITY_END();
 }

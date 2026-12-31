@@ -335,8 +335,13 @@ static uintptr_t rw_map(FileMapper *self, int64_t position, int32_t length)
      * pre-touch below would die of it, so report it: MMAPQ_EIO. The file stays
      * extended, so a retry, or another mapper, finds it long enough; with
      * check_blocks set they prepare the region all the same, and get the error
-     * again or, once there is space, the region. On any other failure, a
-     * kernel without the call included, fall through to the path below. */
+     * again or, once there is space, the region.
+     *
+     * With check_blocks set nothing else has checked the region, so any other
+     * failure (ENOMEM, say) is reported too. Only EINVAL is let through: a
+     * kernel before 5.14 does not have the call, and refusing would end all
+     * writing to such a filesystem there. With the blocks reserved, every
+     * other failure falls through to the path below. */
     if (extended_bytes >= (int32_t)sizeof(int64_t) || impl->check_blocks) {
         void *prepared = mmap(NULL, (size_t)length,
                               PROT_READ | PROT_WRITE,
@@ -352,6 +357,9 @@ static uintptr_t rw_map(FileMapper *self, int64_t position, int32_t length)
                 impl->check_blocks = 1;
                 return rw_fail(EIO);
             }
+            if (impl->check_blocks && perr != EINVAL) return rw_fail(perr);
+        } else if (impl->check_blocks) {
+            return rw_fail(errno);
         }
     }
 
