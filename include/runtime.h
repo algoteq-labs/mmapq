@@ -207,7 +207,8 @@ int mmapq_runtime_unregister(MmapqRuntime *rt, MmapqExecutable *exec);
  * Blocks until the runtime thread has finished with the target
  * MmapqExecutable and will not call it again. After this returns, the caller
  * may free exec and its ctx, with one exception: a close that timed out (see
- * below).
+ * below). While it waits, the calling thread spins and keeps its processor
+ * busy.
  *
  * Prefer this over raw mmapq_runtime_unregister() for any external caller.
  *
