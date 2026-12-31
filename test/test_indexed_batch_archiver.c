@@ -639,6 +639,68 @@ void test_a_batch_appender_creates_the_archive_lock(void)
     mmapq_indexed_batch_appender_close(a);
 }
 
+/* A read failure in the live pass, after the boundaries were published: every
+ * start_offset goes back to its value before the call, the new start_index
+ * stands, and the error is returned. Two lanes, so that each is put back to its
+ * own value. The batch twin of test_archiver_live_pass_failure_restores_boundary
+ * and test_uncommitted_dg_rollback_below_line. */
+#ifdef MMAPQ_TEST_HOOKS
+static int fail_reads_from;      /* the live pass's n-th read, from 1, and all after it */
+static int live_reads;
+static int inject_live_read_timeout(void) { return ++live_reads >= fail_reads_from ? MMAPQ_ETIMEDOUT : 0; }
+
+static int64_t batch_arch_line(uint8_t aid)
+{
+    AppenderMeta *m = NULL;
+    TEST_ASSERT_EQUAL_INT(0, mmapqi_appender_meta_open_ro(DIR, QUEUE, aid, &m));
+    int64_t line = appender_meta_archive_offset(m);
+    mmapqi_appender_meta_close(m);
+    return line;
+}
+#endif
+
+void test_batch_archiver_live_pass_failure_restores_boundary(void)
+{
+#ifdef MMAPQ_TEST_HOOKS
+    char msg[1000]; memset(msg, 'm', sizeof(msg));
+    for (fail_reads_from = 1; fail_reads_from <= 3; fail_reads_from += 2) {   /* the first read, and the last of three */
+        cleanup();
+        MmapqIndexedBatchAppender *a0 = tiny_archivable_batch_appender(0), *a1 = tiny_archivable_batch_appender(1);
+        for (int i = 0; i < 8; i++)
+            TEST_ASSERT_EQUAL_INT64(i, commit_one_msg_batch(i % 2 ? a1 : a0, msg, (int32_t)sizeof(msg)));
+        MmapqIndexedBatchArchiver *arch = tiny_batch_archiver();
+        TEST_ASSERT_EQUAL_INT(0, mmapq_indexed_batch_archiver_archive_up_to_index(arch, 3));
+        int64_t before0 = batch_arch_start_offset(arch, 0), before1 = batch_arch_start_offset(arch, 1);
+        TEST_ASSERT_TRUE(before0 > before1 && before1 > INITIAL_PAYLOAD_POSITION);   /* two different values, neither the first */
+        int64_t line0 = batch_arch_line(0), line1 = batch_arch_line(1);
+
+        live_reads = 0;
+        mmapq_test_hook_set_batch_archiver_live_pass(inject_live_read_timeout);
+        int rc = mmapq_indexed_batch_archiver_archive_up_to_index(arch, 5);
+        mmapq_test_hook_set_batch_archiver_live_pass(NULL);
+
+        TEST_ASSERT_EQUAL_INT(MMAPQ_ETIMEDOUT, rc);
+        TEST_ASSERT_EQUAL_INT(fail_reads_from, live_reads);
+        TEST_ASSERT_EQUAL_INT64(5, mmapq_indexed_batch_archiver_start_index(arch));
+        TEST_ASSERT_EQUAL_INT64_MESSAGE(before0, batch_arch_start_offset(arch, 0), "lane 0 was not put back");
+        TEST_ASSERT_EQUAL_INT64_MESSAGE(before1, batch_arch_start_offset(arch, 1), "lane 1 was not put back");
+        /* The archive line is never lowered. */
+        TEST_ASSERT_GREATER_THAN_INT64(line0, batch_arch_line(0));
+        TEST_ASSERT_GREATER_THAN_INT64(line1, batch_arch_line(1));
+
+        /* Nothing is lost by it: the next archive goes on from here. */
+        TEST_ASSERT_EQUAL_INT(0, mmapq_indexed_batch_archiver_archive_up_to_index(arch, 7));
+        TEST_ASSERT_GREATER_THAN_INT64(before0, batch_arch_start_offset(arch, 0));
+        TEST_ASSERT_GREATER_THAN_INT64(before1, batch_arch_start_offset(arch, 1));
+        mmapq_indexed_batch_archiver_close(arch);
+        mmapq_indexed_batch_appender_close(a0);
+        mmapq_indexed_batch_appender_close(a1);
+    }
+#else
+    TEST_IGNORE_MESSAGE("needs MMAPQ_TEST_HOOKS (normal-loop build only)");
+#endif
+}
+
 /* P10/P12: the batch join's backward header scan must be bounded at
  * start_index — an archived header may point into a deleted payload file.
  * a0's single batch spans into file 1 (two 20000 B messages: 40 KB > 32 KiB;
@@ -2128,6 +2190,7 @@ int main(void)
     RUN_TEST(test_batch_appender_rejoin_over_abandoned_batch);
     RUN_TEST(test_batch_archiver_in_order_boundary_unchanged);
     RUN_TEST(test_a_batch_appender_creates_the_archive_lock);
+    RUN_TEST(test_batch_archiver_live_pass_failure_restores_boundary);
     RUN_TEST(test_batch_appender_rejoin_after_payload_file_deleted);
     RUN_TEST(test_doc01_batch_rejoin_after_reclaim_recreates_nothing);
 
