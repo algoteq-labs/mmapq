@@ -116,10 +116,17 @@ configure_package_config_file(
     ${CMAKE_CURRENT_BINARY_DIR}/mmapqConfig.cmake
     INSTALL_DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/mmapq
 )
+# While the major version is 0, a new minor version may break the API: a project
+# that asks for 0.2 must not get 0.3. From 1.0 on the major version decides.
+if(PROJECT_VERSION_MAJOR EQUAL 0)
+    set(MMAPQ_COMPATIBILITY SameMinorVersion)
+else()
+    set(MMAPQ_COMPATIBILITY SameMajorVersion)
+endif()
 write_basic_package_version_file(
     ${CMAKE_CURRENT_BINARY_DIR}/mmapqConfigVersion.cmake
     VERSION ${PROJECT_VERSION}
-    COMPATIBILITY SameMajorVersion
+    COMPATIBILITY ${MMAPQ_COMPATIBILITY}
 )
 install(EXPORT mmapqTargets
     FILE mmapqTargets.cmake

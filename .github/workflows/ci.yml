@@ -45,7 +45,10 @@ jobs:
       - name: Install build tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential
+          sudo apt-get install -y build-essential cmake
+      - name: CMake package (install, link, version requests)
+        working-directory: ${{ github.workspace }}/ws/mmapq
+        run: bash test/consumer/run.sh
       - name: C test suite (normal and release-flags loops)
         working-directory: ${{ github.workspace }}/ws/mmapq
         run: bash scripts/test.sh
