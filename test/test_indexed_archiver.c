@@ -2483,6 +2483,43 @@ void test_archive_publish_cas_survives_racing_commit_min(void)
 #endif
 }
 
+/* The first appender creates archive.lock. When the first archive did it, a
+ * disk without a free inode kept a queue from ever freeing its own space. */
+void test_an_appender_creates_the_archive_lock(void)
+{
+    char lockpath[512];
+    snprintf(lockpath, sizeof(lockpath), "%s/%s/archive.lock", DIR, QUEUE);
+    MmapqIndexedAppender *a = tiny_archivable_appender();
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, access(lockpath, F_OK), "no lock file after opening an appender");
+
+    /* A queue from an earlier version has none: the next appender creates it,
+     * and does not fail if it cannot (a directory in its place). */
+    mmapq_indexed_appender_close(a);
+    TEST_ASSERT_EQUAL_INT(0, unlink(lockpath));
+    a = tiny_archivable_appender();
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, access(lockpath, F_OK), "an older queue did not get its lock file");
+    mmapq_indexed_appender_close(a);
+    TEST_ASSERT_EQUAL_INT(0, unlink(lockpath));
+    TEST_ASSERT_EQUAL_INT(0, symlink("missing/archive.lock", lockpath));   /* open(O_CREAT) fails, for root too */
+    a = tiny_archivable_appender();
+    TEST_ASSERT_EQUAL_INT64(0, mmapq_indexed_appender_append(a, "m0", 2));
+    mmapq_indexed_appender_close(a);
+}
+
+/* A queue that cannot be archived never needs the lock. */
+void test_no_archive_lock_for_a_queue_that_cannot_be_archived(void)
+{
+    char path[512];
+    MmapqIndexedQueue *q = NULL; MmapqIndexedAppender *a = NULL;
+    TEST_ASSERT_EQUAL_INT(0, mmapq_indexed_queue_create(DIR, QUEUE, 32768, 4, 1, 32768, 0, 1000000000ULL,
+                                                        /* archivable= */ 0, NULL, NULL, &q));
+    TEST_ASSERT_EQUAL_INT(0, mmapq_indexed_queue_create_appender(q, &a));
+    snprintf(path, sizeof(path), "%s/%s/archive.lock", DIR, QUEUE);
+    TEST_ASSERT_EQUAL_INT(-1, access(path, F_OK));
+    mmapq_indexed_appender_close(a);
+    mmapq_indexed_queue_close(q);
+}
+
 /* ARCHIVE-LOCK-MODE-01: archive.lock is created 0664 like the other queue
  * files (it was 0644, so a second user in the shared group could not open
  * it read-write and archiving failed with MMAPQ_EIO). Fail-first: base
@@ -3746,6 +3783,8 @@ int main(void)
     RUN_TEST(test_commit_fast_path_keyed_on_last_appended);
     RUN_TEST(test_archive_lock_excludes_concurrent_archive);
     RUN_TEST(test_archive_lock_created_0664);
+    RUN_TEST(test_an_appender_creates_the_archive_lock);
+    RUN_TEST(test_no_archive_lock_for_a_queue_that_cannot_be_archived);
     RUN_TEST(test_archive_lock_read_access_is_enough);
     RUN_TEST(test_commit_archive_race_stress);
     RUN_TEST(test_commit_racing_archive_lowers_boundary);

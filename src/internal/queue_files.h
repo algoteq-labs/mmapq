@@ -111,8 +111,21 @@ void mmapqi_queue_files_scan_free(QueueFileScan *s);
 /* ── Archive lock ─────────────────────────────────────────────────────────── */
 
 /**
+ * mmapqi_archive_lock_create — create the queue's archive lock file if it is
+ * missing, without taking the lock.
+ *
+ * Every appender of an archivable queue calls it on opening. Otherwise the
+ * first archive would create the file, and on a disk without a free inode
+ * that fails: a queue that was never archived could not free its own space.
+ *
+ * Returns: 0 on success, or an MMAPQ_* code. The appenders ignore it: they do
+ *          not need the file, and an archiver tries again.
+ */
+int mmapqi_archive_lock_create(const char *directory, const char *queue_name);
+
+/**
  * mmapqi_archive_lock_acquire — take the queue's archive lock
- * (<directory>/<queue_name>/archive.lock, created 0664 on first use and
+ * (<directory>/<queue_name>/archive.lock, created 0664 if missing and
  * opened read-only, so any user who can read it can lock it) via flock.
  * Archiving holds it exclusively; archivable_files holds it shared, so a
  * listing never observes an archive in progress (I6).

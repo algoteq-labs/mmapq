@@ -1,6 +1,7 @@
 #include "internal/platform_internal.h"
 #include "internal/region_ring_accessor.h"
 #include "indexed_appender.h"
+#include "internal/queue_files.h"
 #include "internal/queue_meta.h"
 #include "internal/queue_region_accessor.h"
 #include "internal/appender_meta.h"
@@ -816,6 +817,7 @@ static int appender_create_internal(
     int32_t reconciled_region_size   = queue_meta_region_size(a->queue_meta);
     int64_t reconciled_max_file_size = queue_meta_max_file_size(a->queue_meta);
     a->archivable = queue_meta_archivable(a->queue_meta);   /* CAND-54: on-disk value, never the argument */
+    if (a->archivable) (void)mmapqi_archive_lock_create(directory, queue_name);
     a->max_message_length = reconciled_region_size - PAYLOAD_LENGTH_SIZE;   /* APPEND-HOTPATH-01 R2 */
 
     /* Open appender meta (creates file if new) */

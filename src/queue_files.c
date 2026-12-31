@@ -218,11 +218,9 @@ int mmapqi_queue_files_scan(const char *directory, const char *queue_name,
 
 /* ── Archive lock ─────────────────────────────────────────────────────────── */
 
-int mmapqi_archive_lock_acquire(
-    const char *directory,
-    const char *queue_name,
-    int         exclusive,
-    int        *out_fd)
+/* Opens the lock file, creating it if it is missing. Returns 0 or an MMAPQ_*
+ * code. */
+static int archive_lock_open(const char *directory, const char *queue_name, int *out_fd)
 {
     char path[4096];
     int prc = queue_path(path, sizeof(path), directory, queue_name, "archive.lock");
@@ -236,6 +234,27 @@ int mmapqi_archive_lock_acquire(
     int fd = open(path, O_RDONLY | O_CREAT, 0664);
     if (fd < 0)
         return (errno == ENOENT) ? MMAPQ_EINVAL : MMAPQ_EIO;
+    *out_fd = fd;
+    return 0;
+}
+
+int mmapqi_archive_lock_create(const char *directory, const char *queue_name)
+{
+    int fd;
+    int rc = archive_lock_open(directory, queue_name, &fd);
+    if (rc == 0) close(fd);
+    return rc;
+}
+
+int mmapqi_archive_lock_acquire(
+    const char *directory,
+    const char *queue_name,
+    int         exclusive,
+    int        *out_fd)
+{
+    int fd;
+    int rc = archive_lock_open(directory, queue_name, &fd);
+    if (rc != 0) return rc;
 
     int op = exclusive ? LOCK_EX : LOCK_SH;
     while (flock(fd, op) != 0) {

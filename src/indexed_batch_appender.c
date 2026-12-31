@@ -1,4 +1,5 @@
 #include "indexed_batch_appender.h"
+#include "internal/queue_files.h"
 #include "internal/queue_meta.h"
 #include "internal/region_ring_accessor.h"
 #include "internal/platform_internal.h"
@@ -547,6 +548,7 @@ static int batch_appender_create_internal(
         free(a);
         return rc;
     }
+    if (a->archivable) (void)mmapqi_archive_lock_create(directory, queue_name);
     int32_t rec_reg = queue_meta_region_size(a->queue_meta);
     int64_t rec_max = queue_meta_max_file_size(a->queue_meta);
     a->max_message_length = rec_reg - PAYLOAD_LENGTH_SIZE;   /* APPEND-HOTPATH-01 R2 */

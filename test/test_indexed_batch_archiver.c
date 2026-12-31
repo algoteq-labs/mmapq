@@ -624,6 +624,21 @@ void test_batch_archiver_in_order_boundary_unchanged(void)
     mmapq_indexed_batch_archiver_close(arch);
 }
 
+/* The first appender creates archive.lock, as for the single-message queue. */
+void test_a_batch_appender_creates_the_archive_lock(void)
+{
+    char lockpath[512];
+    snprintf(lockpath, sizeof(lockpath), "%s/%s/archive.lock", DIR, QUEUE);
+    MmapqIndexedBatchAppender *a = tiny_archivable_batch_appender(0);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, access(lockpath, F_OK), "no lock file after opening an appender");
+    mmapq_indexed_batch_appender_close(a);
+    TEST_ASSERT_EQUAL_INT(0, unlink(lockpath));
+    TEST_ASSERT_EQUAL_INT(0, symlink("missing/archive.lock", lockpath));   /* open(O_CREAT) fails, for root too */
+    a = tiny_archivable_batch_appender(0);
+    TEST_ASSERT_EQUAL_INT64(0, commit_one_msg_batch(a, "m0", 2));
+    mmapq_indexed_batch_appender_close(a);
+}
+
 /* P10/P12: the batch join's backward header scan must be bounded at
  * start_index — an archived header may point into a deleted payload file.
  * a0's single batch spans into file 1 (two 20000 B messages: 40 KB > 32 KiB;
@@ -2112,6 +2127,7 @@ int main(void)
     RUN_TEST(test_batch_archiver_undo_never_raises_start_offset);
     RUN_TEST(test_batch_appender_rejoin_over_abandoned_batch);
     RUN_TEST(test_batch_archiver_in_order_boundary_unchanged);
+    RUN_TEST(test_a_batch_appender_creates_the_archive_lock);
     RUN_TEST(test_batch_appender_rejoin_after_payload_file_deleted);
     RUN_TEST(test_doc01_batch_rejoin_after_reclaim_recreates_nothing);
 

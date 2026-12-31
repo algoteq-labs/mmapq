@@ -36,8 +36,10 @@
  * archive_up_to_index holds it exclusively, archivable_files and
  * reclaim_files shared — a listing or reclaim never observes an archive in
  * progress, and an archive or undo never runs while a reclaim holds the
- * lock. The lock file is created on first use, so archiving or listing a
- * queue in a read-only directory fails with MMAPQ_EIO.
+ * lock. The first appender of an archivable queue creates the lock file, so
+ * a full disk cannot keep the queue from being archived. If the file is
+ * missing all the same, archiving and listing create it, or fail with
+ * MMAPQ_EIO if they cannot.
  *
  * Archiving can move in two directions:
  *   Forward (index > current start_index): mark batches as archived.
