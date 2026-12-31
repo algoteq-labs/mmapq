@@ -46,6 +46,11 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential cmake
+      - name: No compiler warnings
+        working-directory: ${{ github.workspace }}/ws/mmapq
+        run: |
+          bash scripts/no_warnings.sh --self-test
+          bash scripts/no_warnings.sh
       - name: CMake package (install, link, version requests)
         working-directory: ${{ github.workspace }}/ws/mmapq
         run: bash test/consumer/run.sh
