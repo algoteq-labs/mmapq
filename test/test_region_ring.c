@@ -633,9 +633,21 @@ typedef int (*FaultWrite)(void *ctx, int64_t i);
 #define FAULT_HELD_UP_NS 10000000LL
 static int64_t held_up_ns;
 
+/* The same for the runtime thread, which re-touches the pages. If it has not
+ * run for this long, the producer waits for it: faults it takes meanwhile say
+ * that the thread was off the processor, not that the re-touch does nothing.
+ * A re-touch that does nothing in a thread that runs is still found. The
+ * executable is registered before the queue's, so a slow round shows as well. */
+static _Atomic int64_t runtime_ran_ns;     /* 0: no runtime thread to wait for */
+static int64_t runtime_away_ns;
+static int  heartbeat_execute(MmapqExecutable *self) { (void)self; atomic_store(&runtime_ran_ns, now_ns()); return 0; }
+static void heartbeat_close(MmapqExecutable *self)   { (void)self; atomic_store(&runtime_ran_ns, 0); }
+static MmapqExecutable heartbeat = { heartbeat_execute, heartbeat_close, NULL };
+
 /* Paced writes under the flusher. Returns the producer's minor faults; *count
  * gets the number of messages written, held_up_ns the time it did not make up
- * for (at most one run's length, so that the test ends). */
+ * for and runtime_away_ns the part of it spent waiting for the runtime thread
+ * (both at most about one run's length, so that the test ends). */
 static long paced_faults(FaultWrite write_one, void *ctx, int64_t *count)
 {
     int dfd = open(FAULT_DIR, O_RDONLY | O_DIRECTORY);
@@ -645,8 +657,16 @@ static long paced_faults(FaultWrite write_one, void *ctx, int64_t *count)
     TEST_ASSERT_EQUAL_INT(0, pthread_create(&th, NULL, flusher, &dfd));
     long before = thread_minflt();
     int64_t start = now_ns(), i = 0, t;
-    held_up_ns = 0;
+    held_up_ns = runtime_away_ns = 0;
     while ((t = now_ns() - start) < FAULT_RUN_NS) {
+        int64_t ran = atomic_load(&runtime_ran_ns), away = ran != 0 ? start + t - ran : 0;
+        if (away > FAULT_HELD_UP_NS && runtime_away_ns < FAULT_RUN_NS) {
+            usleep(100);
+            int64_t waited = now_ns() - start - t;
+            runtime_away_ns += waited;
+            start += waited;
+            continue;
+        }
         int64_t late = t - i * (1000000000LL / FAULT_RATE);
         if (late > FAULT_HELD_UP_NS && held_up_ns < FAULT_RUN_NS) {
             held_up_ns += late;
@@ -733,6 +753,7 @@ static void check_retouch_prevents_faults(int batch)
     TEST_ASSERT_EQUAL_INT(0, mmapq_idle_strategy_backoff_create(100, 10, 1000000ULL, &idle));
     MmapqRuntime *rt = NULL;
     TEST_ASSERT_EQUAL_INT(0, mmapq_runtime_create("faults-rt", idle, TIMEOUT, NULL, NULL, &rt));
+    TEST_ASSERT_EQUAL_INT(1, mmapq_runtime_register(rt, &heartbeat));
     MmapqIndexedQueue *q = NULL;
     MmapqIndexedAppender *a = NULL;
     MmapqIndexedBatchQueue *bq = NULL;
@@ -757,7 +778,7 @@ static void check_retouch_prevents_faults(int batch)
     mmapq_runtime_destroy(rt);
     fault_cleanup();
     long pages = (long)(n * FAULT_RECORD / sysconf(_SC_PAGESIZE));
-    printf("NOTE: re-touch faults (%s): queue %ld faults over %ld pages, limit under %ld, held up %ld ms\n", batch ? "batch" : "single", faults, pages, (pages + 9) / 10, (long)(held_up_ns / 1000000));
+    printf("NOTE: re-touch faults (%s): queue %ld faults over %ld pages, limit under %ld, held up %ld ms, runtime thread away %ld ms\n", batch ? "batch" : "single", faults, pages, (pages + 9) / 10, (long)(held_up_ns / 1000000), (long)(runtime_away_ns / 1000000));
     TEST_ASSERT_GREATER_THAN_INT64_MESSAGE(FAULT_RATE, n, "the producer fell far behind: the test proves nothing");
     TEST_ASSERT_TRUE_MESSAGE(faults * 10 < pages, "the producer faulted on a tenth or more of its pages: the re-touch is not keeping them writable");
 }
