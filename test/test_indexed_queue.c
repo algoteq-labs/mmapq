@@ -16,6 +16,7 @@
 #include "internal/queue_meta.h"
 #include "internal/test_hooks.h"
 #include "internal/test_reach.h"
+#include "runtime_rounds.h"
 #include <stdio.h>
 #include <time.h>
 
@@ -933,6 +934,7 @@ static void test_search_prepared_finds_the_end_or_declines(void)
 {
     const int64_t entries = REGION_SZ / HEADER_SIZE;
     MmapqIndexedAppender *a1 = NULL, *a2 = NULL;
+    count_rounds(rt);
     TEST_ASSERT_EQUAL_INT(0, mmapq_indexed_queue_create_appender(q, &a1));
     TEST_ASSERT_EQUAL_INT(0, mmapq_indexed_queue_create_appender(q, &a2));
     TEST_ASSERT_EQUAL_INT64(0, mmapq_indexed_appender_append(a2, "x", 1));
@@ -945,12 +947,12 @@ static void test_search_prepared_finds_the_end_or_declines(void)
     static const int64_t ends[] = { 1, 2, 3, 100, 1000, 4094, 4095, 4096, 4097, 5000, 8190, 8191 };
     for (size_t e = 0; e < sizeof ends / sizeof ends[0]; e++) {
         while (next < ends[e]) TEST_ASSERT_EQUAL_INT64(next++, mmapq_indexed_appender_append(a1, "x", 1));
-        usleep(20000);                                    /* a1's own map-ahead */
+        served();                                         /* a1's own map-ahead */
         atomic_store(&all_maps, 0);
         for (int64_t low = 0; low < next; low += low < next - 70 ? 61 : 1)
             TEST_ASSERT_EQUAL_INT64(next - 1, mmapqi_header_search_prepared(acc, low, supplied_start_index, &start));
         TEST_ASSERT_EQUAL_INT64(HEADER_NULL_INDEX, mmapqi_header_search_prepared(acc, 0, supplied_start_index, &above));
-        usleep(2000);
+        served();
         TEST_ASSERT_EQUAL_INT(0, atomic_load(&all_maps));
     }
 
@@ -958,11 +960,11 @@ static void test_search_prepared_finds_the_end_or_declines(void)
     while (next < 2 * entries) TEST_ASSERT_EQUAL_INT64(next++, mmapq_indexed_appender_append(a1, "x", 1));
     TEST_ASSERT_EQUAL_INT64(HEADER_NULL_INDEX, mmapqi_header_search_prepared(acc, 0, supplied_start_index, &start));
     while (next < 5 * entries) TEST_ASSERT_EQUAL_INT64(next++, mmapq_indexed_appender_append(a1, "x", 1));
-    usleep(20000);
+    served();
     atomic_store(&all_maps, 0);
     TEST_ASSERT_EQUAL_INT64(HEADER_NULL_INDEX, mmapqi_header_search_prepared(acc, 0, supplied_start_index, &start));
     TEST_ASSERT_EQUAL_INT64(HEADER_NULL_INDEX, mmapqi_header_search_prepared(acc, 3 * entries, supplied_start_index, &start));
-    usleep(2000);
+    served();
     TEST_ASSERT_EQUAL_INT(0, atomic_load(&all_maps));
 
     /* and the append then takes the read-only search */
@@ -972,6 +974,7 @@ static void test_search_prepared_finds_the_end_or_declines(void)
     TEST_ASSERT_TRUE(atomic_load(&ro_header_maps) > 0);
     mmapq_indexed_appender_close(a1);
     mmapq_indexed_appender_close(a2);
+    stop_counting(rt);
 }
 #endif
 

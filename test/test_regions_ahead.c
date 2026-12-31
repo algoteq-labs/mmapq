@@ -18,11 +18,13 @@
 #include "indexed_batch_poller.h"
 #include "indexed_batch_reader.h"
 #include "runtime.h"
+#include "runtime_rounds.h"
 #include "mmap_platform.h"
 #include "internal/region_ring_accessor.h"
 #include "internal/test_hooks.h"
 #include <pthread.h>
 #include <stdatomic.h>
+#include <time.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -49,6 +51,7 @@ void setUp(void)
     cleanup();
     TEST_ASSERT_EQUAL_INT(0, mkdir(DIR, 0775));
     TEST_ASSERT_EQUAL_INT(0, mmapq_runtime_region_mapper(&rt));
+    count_rounds(rt);
 }
 
 void tearDown(void)
@@ -56,7 +59,7 @@ void tearDown(void)
 #ifdef MMAPQ_TEST_HOOKS
     mmapq_test_hook_set_async_map_process_pre(NULL);
 #endif
-    if (rt) { mmapq_runtime_destroy(rt); rt = NULL; }
+    if (rt) { stop_counting(rt); mmapq_runtime_destroy(rt); rt = NULL; }
     cleanup();
 }
 
@@ -182,11 +185,11 @@ static int64_t furthest(int rw, int payload)
     return most;
 }
 
-/* Waits until region is asked for, then long enough for one more to show. */
+/* Waits until region is asked for, then until one more would show. */
 static int64_t settled(int rw, int payload, int64_t region)
 {
     for (int i = 0; i < 5000 && furthest(rw, payload) < region; i++) usleep(1000);
-    usleep(30000);
+    served();
     return furthest(rw, payload);
 }
 
@@ -259,7 +262,7 @@ static void fill_batches(void)
 /* A batch that begins in one region and has its message in the next sends the
  * writer back to store the count. Up to 0.2.2 that step asked for regions
  * further back, in the slots of the ones mapped ahead, and those had to be
- * mapped again. The pause lets the runtime thread see what the step asked for:
+ * mapped again. The runtime thread gets to see what the step asked for:
  * the writer's next append asks for something else. */
 static void test_a_batch_writer_maps_every_region_once(void)
 {
@@ -273,7 +276,7 @@ static void test_a_batch_writer_maps_every_region_once(void)
         TEST_ASSERT_EQUAL_INT(0, mmapq_indexed_batch_queue_create_appender(q, &a));
         for (int i = 0; i < 80; i++) {
             TEST_ASSERT_EQUAL_INT64(i, mmapq_indexed_batch_appender_append_and_commit(a, big, sizeof big));
-            usleep(2000);
+            served();
         }
         int64_t last = settled(1, 1, 19 + rings[k].ahead);
         int times[64] = { 0 };
@@ -300,10 +303,10 @@ static void test_a_long_step_back_gets_the_next_region_back(void)
     for (int i = 0; i < 3 * PER_REGION + 10; i++) TEST_ASSERT_GREATER_OR_EQUAL_INT32(0, mmapq_mutable_batch_append(m, kilobyte, sizeof kilobyte));
     TEST_ASSERT_EQUAL_INT64(5, settled(1, 1, 5));       /* the writer is in region 3 */
     TEST_ASSERT_EQUAL_INT64(0, mmapq_mutable_batch_complete(m));
-    usleep(30000);
+    served();
     int before = atomic_load(&map_count), again = 0;
     TEST_ASSERT_EQUAL_INT64(1, mmapq_indexed_batch_appender_append_and_commit(a, "x", 1));
-    usleep(30000);
+    served();
     for (int i = before, n = atomic_load(&map_count); i < n; i++) again += maps[i].rw && maps[i].payload && maps[i].region == 4;
     TEST_ASSERT_EQUAL_INT(1, again);
     mmapq_test_hook_set_async_map_process_pre(NULL);
@@ -438,7 +441,7 @@ static void test_a_writer_finds_every_region_ready_across_header_files(void)
                 TEST_ASSERT_EQUAL_INT(0, mmapq_indexed_queue_create_appender(q, &a));
             }
             for (int64_t region = 0, index = 0; region < 13; region++) {
-                usleep(30000);                      /* everything asked for is served */
+                served();
                 start_log(0);
                 for (; index < (region + 1) * ENTRIES; index++)
                     TEST_ASSERT_EQUAL_INT64(index, batch ? mmapq_indexed_batch_appender_append_and_commit(ba, "x", 1) : mmapq_indexed_appender_append(a, "x", 1));
@@ -465,7 +468,7 @@ static void test_a_poller_close_behind_finds_every_region_ready(void)
         TEST_ASSERT_EQUAL_INT(0, mmapq_indexed_queue_create(DIR, "q", REGION_SZ, rings[k].ring, rings[k].ahead, SMALL_FILE, 0, TIMEOUT, 0, rt, rt, &q));
         TEST_ASSERT_EQUAL_INT(0, mmapq_indexed_queue_create_poller(q, &p));
         for (int64_t region = 0; region < 13; region++) {
-            usleep(30000);
+            served();
             start_log(0);
             for (int i = 0; i < ENTRIES; i++) {
                 TEST_ASSERT_EQUAL_INT(MMAPQ_POLL_ADVANCED, mmapq_indexed_poller_poll(p, go_on, NULL));
@@ -562,11 +565,15 @@ static void test_a_region_asked_for_meanwhile_is_next(void)
     for (int i = 0; i < 5000 && atomic_load(&hold_region) != -2; i++) usleep(1000);
     TEST_ASSERT_EQUAL_INT64(-2, atomic_load(&hold_region));
     TEST_ASSERT_EQUAL_INT(0, pthread_create(&t, NULL, read_region_40, r));
-    usleep(50000);                                  /* its request is in */
+    /* Its request is in when it has run for a while: it spins until the region
+     * is mapped. Its own processor time, since it can start late. */
+    clockid_t ran; struct timespec cpu = { 0, 0 };
+    TEST_ASSERT_EQUAL_INT(0, pthread_getcpuclockid(t, &ran));
+    for (int i = 0; i < 5000 && cpu.tv_sec == 0 && cpu.tv_nsec < 10000000; i++) { usleep(1000); clock_gettime(ran, &cpu); }
     atomic_store(&hold_region, -1);
     pthread_join(t, NULL);
+    TEST_ASSERT_TRUE_MESSAGE(cpu.tv_sec > 0 || cpu.tv_nsec >= 10000000, "the reader did not get to run");
     TEST_ASSERT_EQUAL_INT(0, in_front(0, 26, 40));
-    usleep(30000);
     mmapq_indexed_reader_close(r);
     mmapq_indexed_queue_close(q);
 }
