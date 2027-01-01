@@ -268,13 +268,17 @@ int mmapq_indexed_archiver_reclaim_files(
     int              n_marked);
 
 /**
- * Append a human-readable summary of the queue's file layout and index
- * ranges to @p sb.
+ * Write a human-readable summary of the queue's file layout and index
+ * ranges to @p sb, from its first byte.
  *
  * a:  the archiver
- * sb: caller-allocated buffer to append to
+ * sb: caller-allocated buffer
  * n:  size of @p sb
- * Returns: number of bytes written (excluding null terminator)
+ * Returns: the length of the summary, without the null terminator, if it is
+ *          less than @p n. A value of @p n or more means that the summary did
+ *          not fit: @p sb holds its first n - 1 bytes, terminated. The value
+ *          is then not the size needed; call again with a larger buffer.
+ *          0 if @p a or @p sb is NULL or @p n is not positive.
  */
 int mmapq_indexed_archiver_print_summary(MmapqIndexedArchiver *a, char *sb, int n);
 
