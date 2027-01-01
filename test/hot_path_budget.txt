@@ -1,0 +1,9 @@
+# Instructions a call, 64-byte messages, synchronous mapping. See scripts/hot_path_count.sh.
+# machine: x86_64 gcc 13.3.0 glibc 2.39
+append 119.0
+batch_append 244.0
+batch_poll 259.0
+batch_read 206.0
+poll_busy 117.0
+poll_idle 65.0
+read 154.0

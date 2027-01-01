@@ -121,7 +121,7 @@ jobs:
       - name: Install toolchains (gcc, python3, cargo)
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential python3 python3-venv python3-dev libffi-dev
+          sudo apt-get install -y build-essential python3 python3-venv python3-dev libffi-dev valgrind
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable branch; version set by toolchain input
         with:
@@ -135,6 +135,11 @@ jobs:
       - name: Build libmmapq.a
         working-directory: ${{ github.workspace }}/ws/mmapq
         run: make
+      - name: Instructions per message (append, poll, read, and the batch calls)
+        working-directory: ${{ github.workspace }}/ws/mmapq
+        run: |
+          bash scripts/hot_path_count.sh
+          bash scripts/hot_path_count.sh --self-test
       - name: Build Python bindings for the binding-coverage gate
         shell: bash
         run: |
