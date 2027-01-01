@@ -196,7 +196,7 @@ and does not enumerate the functions of `mmapq.admin` separately.
 
 | C header | Rust (ffi.rs) | Python (cdef) |
 |---|---|---|
-| `batch_payload_iterator.h` | 7/10 | 6/10 |
+| `batch_payload_iterator.h` | 2/10 | 6/10 |
 | `batch_queue_transfer.h` | 6/6 | 5/6 |
 | `indexed_appender.h` | 11/11 | 8/11 |
 | `indexed_archiver.h` | 8/9 | 8/9 |
