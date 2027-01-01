@@ -539,6 +539,6 @@ else
 fi
 
 echo ""
-echo "=== Results (normal): $PASS passed, $FAIL failed, $SKIP skipped ==="
+echo "=== Results ($MODE): $PASS passed, $FAIL failed, $SKIP skipped ==="
 echo "=== Results (release): $REL_PASS passed, $REL_FAIL failed, $REL_SKIP skipped ==="
 [ "$FAIL" -eq 0 ] && [ "$REL_FAIL" -eq 0 ] && [ "$COUNT_FAIL" -eq 0 ]
