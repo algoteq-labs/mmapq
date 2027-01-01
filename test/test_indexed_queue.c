@@ -2008,7 +2008,7 @@ void test_uncommitted_archived_gap_yields_nothing(void)
     arch_to(cq, 2);   /* chops c0 (idx 0) and c2 (idx 1); u1 @72 is below */
 
     assert_exact_yields(a, NULL, 0);
-    TEST_ASSERT_EQUAL_INT64(MMAPQ_EINVAL, mmapq_indexed_appender_commit(a, 72));
+    TEST_ASSERT_EQUAL_INT64(MMAPQ_EOVERTAKEN, mmapq_indexed_appender_commit(a, 72));
     /* Still nothing after the overtaken rejection dropped the tracking. */
     assert_exact_yields(a, NULL, 0);
 
@@ -2031,7 +2031,7 @@ void test_uncommitted_archived_leading_yields_nothing(void)
     arch_to(cq, 2);   /* line = end of c2 = 88; u0 @64 is below */
 
     assert_exact_yields(a, NULL, 0);
-    TEST_ASSERT_EQUAL_INT64(MMAPQ_EINVAL, mmapq_indexed_appender_commit(a, 64));
+    TEST_ASSERT_EQUAL_INT64(MMAPQ_EOVERTAKEN, mmapq_indexed_appender_commit(a, 64));
 
     mmapq_indexed_appender_close(a);
     arch_queue_close(cq, qn);
@@ -2316,7 +2316,7 @@ void test_append_rejects_oversized_message(void)
     char big[REGION_SZ];
     memset(big, 'x', sizeof(big));
     int64_t bad = mmapq_indexed_appender_append(a, big, (int32_t)sizeof(big));
-    TEST_ASSERT_EQUAL_INT(MMAPQ_EINVAL, bad);
+    TEST_ASSERT_EQUAL_INT(MMAPQ_EMSGSIZE, bad);
 
     /* Verify state unchanged — next append succeeds */
     int64_t next = mmapq_indexed_appender_append(a, "after", 5);
@@ -2722,7 +2722,7 @@ void test_append_rejects_max_int_length(void)
        This pin exists for UBSan detection: with the old code, UBSan fires
        on signed-integer-overflow; with the fix, it does not. */
     int64_t bad = mmapq_indexed_appender_append(a, "x", INT32_MAX);
-    TEST_ASSERT_EQUAL_INT(MMAPQ_EINVAL, bad);
+    TEST_ASSERT_EQUAL_INT(MMAPQ_EMSGSIZE, bad);
 
     mmapq_indexed_appender_close(a);
     mmapq_indexed_queue_close(q);

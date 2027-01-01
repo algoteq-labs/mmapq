@@ -408,9 +408,9 @@ static int archive_up_to_index_locked(MmapqIndexedBatchArchiver *a, int64_t inde
 {
     QueueMeta *rom = ro_init(a);
     /* ALLOC-FAIL-01: a setup failure reports its own code (as
-     * archivable_checked does); EINVAL only for a non-archivable queue. */
+     * archivable_checked does). */
     if (rom == NULL) return a->meta_init_rc;
-    if (!queue_meta_archivable(rom)) return MMAPQ_EINVAL;
+    if (!queue_meta_archivable(rom)) return MMAPQ_ENOTARCHIVABLE;
 
     int64_t current       = queue_meta_start_index(rom);
     if (index == current) return 0;

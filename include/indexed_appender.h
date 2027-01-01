@@ -114,10 +114,10 @@ int mmapq_indexed_appender_create_with_id(
  * length: payload byte count (must be <= region_size - 4)
  *
  * length must be <= region_size - 4 (the 4-byte length prefix). Messages larger
- * than one region are rejected with MMAPQ_EINVAL.
+ * than one region are rejected with MMAPQ_EMSGSIZE.
  *
  * Returns the queue index at which the message was committed,
- * or -1 on mapping timeout, or MMAPQ_EINVAL if message exceeds region size,
+ * or -1 on mapping timeout, or MMAPQ_EMSGSIZE if message exceeds region size,
  * or MMAPQ_EIO if the next queue file cannot be created, opened or mapped
  * (permission, filesystem — fix the cause, then retry the same call),
  * or MMAPQ_ECORRUPT if the payload position is outside the encodable
@@ -137,10 +137,10 @@ int64_t mmapq_indexed_appender_append(
  * data:   pointer to message payload bytes
  * length: payload byte count (must be <= region_size - 4)
  * length must be <= region_size - 4. Larger values are rejected with
- * MMAPQ_EINVAL.
+ * MMAPQ_EMSGSIZE.
  *
  * Returns the payload offset (position of the 4-byte length prefix),
- * or -1 on mapping timeout, or MMAPQ_EINVAL if message exceeds region size,
+ * or -1 on mapping timeout, or MMAPQ_EMSGSIZE if message exceeds region size,
  * or MMAPQ_EIO if the next queue file cannot be created, opened or mapped,
  * or MMAPQ_ENOMEM if the set of outstanding offsets cannot grow.
  * The offset must be passed to mmapq_indexed_appender_commit() later.
@@ -166,12 +166,13 @@ int64_t mmapq_indexed_appender_append_uncommitted(
  * Returns the queue index assigned to this message,
  * or MMAPQ_EINVAL if a or payload_offset is NULL/invalid or not
  * outstanding: never written uncommitted by this incarnation, already
- * committed, mid-message, above the last written start, or overtaken by
- * archiving (CAND-30; on archivable queues the pre-check floors at the
- * larger of start_offset and the archive line — CAND-54 ruling 1: an
- * uncommitted
- * payload below the archive line can never become live, and its file may
- * already be listed for reclamation). After a rejoin, offsets become
+ * committed, mid-message, or above the last written start,
+ * or MMAPQ_EOVERTAKEN if archiving has passed it: an uncommitted payload below
+ * the larger of start_offset and the archive line can never become live, and
+ * its file may already be listed for reclamation. This is final and is
+ * returned once: the offset is no longer outstanding, so a second commit
+ * returns MMAPQ_EINVAL. To send the message after all, append it again from
+ * your own copy; it gets a new index. After a rejoin, offsets become
  * committable by
  * running the uncommitted iterator (each yielded offset is refilled into
  * the outstanding set — see
@@ -226,7 +227,7 @@ int64_t mmapq_indexed_appender_commit(
  * stale bytes); retry with a fresh factory call. A found message is
  * committed with the existing mmapq_indexed_appender_commit() — any subset,
  * any order, same session or after rejoin; not committing = skip; an offset
- * archiving has overtaken returns EINVAL. Each yielded offset becomes
+ * archiving has overtaken returns EOVERTAKEN. Each yielded offset becomes
  * committable (refill). After a process crash every record keeps its
  * full declared length (the length prefix is written before the data),
  * so the walk never misframes; the data of an uncommitted record may be

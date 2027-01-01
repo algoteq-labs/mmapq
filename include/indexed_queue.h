@@ -115,7 +115,7 @@ typedef struct MmapqIndexedQueue MmapqIndexedQueue;
  *
  * Returns 0 on success and sets *out_queue. Returns a negative MMAPQ_* error
  * code on failure (EINVAL for bad arguments, a regions_to_map_ahead out of
- * range included, ECLOSED for allocation failures)
+ * range included, ENOMEM for allocation failures)
  * and sets *out_queue to NULL.
  */
 int mmapq_indexed_queue_create(
@@ -206,7 +206,7 @@ int mmapq_indexed_queue_create_reader(MmapqIndexedQueue *q, MmapqIndexedReader *
  * advance the start index, update per-appender start offsets, and obtain
  * the list of files that can be safely deleted or moved.
  *
- * Returns MMAPQ_EINVAL if the queue is not archivable.
+ * Returns MMAPQ_ENOTARCHIVABLE if the queue is not archivable.
  *
  * The archiver must be closed independently with mmapq_indexed_archiver_close().
  *

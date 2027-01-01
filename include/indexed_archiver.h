@@ -31,7 +31,7 @@
  * boundary is therefore computed from headers — the end of the archived
  * entry with the maximum payload position, lowered below any live payload
  * that sits under it — and an uncommitted payload overtaken by archiving
- * can no longer be committed (commit returns MMAPQ_EINVAL).
+ * can no longer be committed (commit returns MMAPQ_EOVERTAKEN).
  *
  * Archiving is serialised per queue on <dir>/<queue>/archive.lock (flock):
  * archive_up_to_index holds it exclusively, archivable_files and
@@ -147,7 +147,9 @@ int mmapq_indexed_archiver_archivable_checked(MmapqIndexedArchiver *a,
  * a:     the archiver
  * index: first unarchived index (all prior indices will be archived)
  * Returns: 0 on success; MMAPQ_EINVAL if archiver is NULL, index is
- *          outside [0, 2^56 - 1], or the queue is not archivable.
+ *          outside [0, 2^56 - 1], or an undo covers too many files at
+ *          once; MMAPQ_ENOTARCHIVABLE if the queue was created without
+ *          archiving.
  *          While the queue cannot be opened, the open's code, as from
  *          archivable_checked(): MMAPQ_ENOENT (not created yet: no queue
  *          directory or no meta file), MMAPQ_ENOTREADY, MMAPQ_ETIMEDOUT,

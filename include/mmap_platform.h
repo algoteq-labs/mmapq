@@ -21,6 +21,10 @@
  *                             read-only or full filesystem) — fix the cause, then retry
  *   -11   MMAPQ_ENOTREADY   — meta file exists but not yet fully initialised (transient, retry)
  *   -12   MMAPQ_ECALLBACK   — appender-ID mapper returned MMAPQ_APPENDER_ID_ABORT; transfer stopped after cleanup
+ *   -13   MMAPQ_EMSGSIZE    — message longer than region_size - 4 bytes
+ *   -14   MMAPQ_ENOTARCHIVABLE — the queue was created without archiving
+ *   -15   MMAPQ_EOVERTAKEN  — commit too late: archiving has passed the message. Final
+ *                             for that message; append it again from the caller's own copy
  */
 #define MMAPQ_ETIMEDOUT  (-1)   /* mapping timeout or transient OS condition — retry */
 #define MMAPQ_EINVAL     (-2)   /* invalid argument (NULL, zero length, etc.) */
@@ -34,6 +38,9 @@
 #define MMAPQ_EIO        (-10)  /* I/O error on a queue file — fix the cause, then retry */
 #define MMAPQ_ENOTREADY  (-11)  /* meta file exists but not yet fully initialised — transient, retry */
 #define MMAPQ_ECALLBACK  (-12)  /* transfer aborted by appender-ID mapper callback */
+#define MMAPQ_EMSGSIZE   (-13)  /* message longer than region_size - 4 bytes */
+#define MMAPQ_ENOTARCHIVABLE (-14)  /* the queue was created without archiving */
+#define MMAPQ_EOVERTAKEN (-15)  /* commit too late: archiving has passed the message — append it again */
 
 /* ── Error string ──────────────────────────────────────────────────────────── */
 

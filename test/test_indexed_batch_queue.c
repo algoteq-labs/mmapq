@@ -644,7 +644,7 @@ void test_batch_append_rejects_oversized_message(void)
     char big[65536];
     memset(big, 'x', sizeof(big));
     int32_t bad = mmapq_mutable_batch_append(b, big, (int32_t)sizeof(big));
-    TEST_ASSERT_EQUAL_INT(MMAPQ_EINVAL, bad);
+    TEST_ASSERT_EQUAL_INT(MMAPQ_EMSGSIZE, bad);
 
     /* Batch is partially populated — must discard, not commit */
     TEST_ASSERT_EQUAL_INT(0, mmapq_mutable_batch_discard(b));
@@ -2811,7 +2811,7 @@ void test_batch_uncommitted_dg_line_respected(void)
     const int64_t want[] = { 112 };
     bq_assert_batches(a, want, 1);
     /* The chopped B1: commit is exactly EINVAL (overtaken). */
-    TEST_ASSERT_EQUAL_INT64(MMAPQ_EINVAL, mmapq_indexed_batch_appender_commit_batch(a, 76));
+    TEST_ASSERT_EQUAL_INT64(MMAPQ_EOVERTAKEN, mmapq_indexed_batch_appender_commit_batch(a, 76));
 
     /* Undo: si and start_offset roll back; the line stands — the chopped
      * B1 is still never yielded. */
@@ -2882,7 +2882,7 @@ static void test_append_and_commit_failure_leaves_lane_usable(void)
     TEST_ASSERT_EQUAL_INT(0, mmapq_indexed_batch_queue_create_appender(q, &a));
     TEST_ASSERT_NOT_NULL(a);
     int64_t bad = mmapq_indexed_batch_appender_append_and_commit(a, "x", REGION_SZ);
-    TEST_ASSERT_EQUAL_INT64(MMAPQ_EINVAL, bad);
+    TEST_ASSERT_EQUAL_INT64(MMAPQ_EMSGSIZE, bad);
     int64_t good = mmapq_indexed_batch_appender_append_and_commit(a, "next", 4);
     TEST_ASSERT_EQUAL_INT64(0, good);
     mmapq_indexed_batch_appender_close(a);
@@ -3436,7 +3436,7 @@ void test_mutable_batch_append_remaining_from_oversized_message_rejected(void)
 
     MmapqMutableBatch *dst = NULL;
     TEST_ASSERT_EQUAL_INT(0, mmapq_indexed_batch_appender_start_batch_checked(a2, &dst));
-    TEST_ASSERT_EQUAL_INT(MMAPQ_EINVAL,
+    TEST_ASSERT_EQUAL_INT(MMAPQ_EMSGSIZE,
         mmapq_mutable_batch_append_remaining_from(dst, ctx.iterator));
     /* nothing was appended — the batch is discarded, not committed */
     TEST_ASSERT_EQUAL_INT(0, mmapq_mutable_batch_message_count(dst));

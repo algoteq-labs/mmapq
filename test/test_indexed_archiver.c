@@ -216,7 +216,7 @@ void test_archive_up_to_index_rejects_non_archivable(void)
     TEST_ASSERT_EQUAL_INT(0, rc_arch);
     TEST_ASSERT_NOT_NULL(arch);
     int rc2 = mmapq_indexed_archiver_archive_up_to_index(arch, 1);
-    TEST_ASSERT_EQUAL_INT(MMAPQ_EINVAL, rc2);
+    TEST_ASSERT_EQUAL_INT(MMAPQ_ENOTARCHIVABLE, rc2);
     mmapq_indexed_archiver_close(arch);
 }
 
@@ -1471,7 +1471,7 @@ void test_commit_overtaken_payload_rejected(void)
     TEST_ASSERT_EQUAL_INT(0, mmapq_indexed_archiver_archive_up_to_index(arch, 1));
     mmapq_indexed_archiver_close(arch);
 
-    TEST_ASSERT_EQUAL_INT64(MMAPQ_EINVAL, mmapq_indexed_appender_commit(a, off_a));
+    TEST_ASSERT_EQUAL_INT64(MMAPQ_EOVERTAKEN, mmapq_indexed_appender_commit(a, off_a));
 
     MmapqIndexedReader *r = NULL;
     TEST_ASSERT_EQUAL_INT(0,
@@ -1790,7 +1790,7 @@ void test_commit_fast_path_keyed_on_last_appended(void)
     mmapq_indexed_archiver_close(arch);
 
     /* X was overtaken by archiving — committing it must be refused */
-    TEST_ASSERT_EQUAL_INT64(MMAPQ_EINVAL, mmapq_indexed_appender_commit(a, off_x));
+    TEST_ASSERT_EQUAL_INT64(MMAPQ_EOVERTAKEN, mmapq_indexed_appender_commit(a, off_x));
 
     MmapqIndexedReader *r = NULL;
     TEST_ASSERT_EQUAL_INT(0,

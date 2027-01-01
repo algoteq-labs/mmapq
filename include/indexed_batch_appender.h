@@ -231,10 +231,11 @@ int mmapq_mutable_batch_discard(MmapqMutableBatch *b);
  *         mapped,
  *         or MMAPQ_EINVAL if batch_offset is not outstanding (never staged
  *         by this incarnation, already committed, a discarded batch, above
- *         the last started batch) or has been overtaken by archiving (its
- *         position is below the larger of start_offset and the archive
- *         line — CAND-54 ruling 1: below the archive line is
- *         uncommittable),
+ *         the last started batch),
+ *         or MMAPQ_EOVERTAKEN if archiving has passed it (its position is
+ *         below the larger of start_offset and the archive line). Final, and
+ *         returned once: a second commit returns MMAPQ_EINVAL. To send the
+ *         batch after all, append it again from your own copy,
  *         or MMAPQ_ECLOSED on a closed appender,
  *         or MMAPQ_ECORRUPT if the batch offset is outside the encodable
  *         56-bit field
@@ -287,7 +288,7 @@ int mmapq_indexed_batch_appender_join_completed_open_batch(
  * A found batch is committed with the existing
  * mmapq_indexed_batch_appender_commit_batch() — any subset, any order, same
  * session or after rejoin; not committing = skip; an offset archiving has
- * overtaken returns EINVAL. Each yielded offset becomes committable
+ * overtaken returns EOVERTAKEN. Each yielded offset becomes committable
  * (refill).
  */
 int mmapq_indexed_batch_appender_uncommitted_batches_checked(
@@ -331,7 +332,7 @@ int mmapq_uncommitted_batch_next(
  * data:  pointer to the message payload
  * length: number of bytes to write (must be <= region_size - 4)
  * Returns: the zero-based index of the committed batch,
- *         or -1 on mapping timeout, or MMAPQ_EINVAL if message exceeds region size,
+ *         or -1 on mapping timeout, or MMAPQ_EMSGSIZE if message exceeds region size,
  *         or MMAPQ_EIO if the next queue file cannot be created, opened or mapped,
  *         or MMAPQ_ECORRUPT if the batch offset is outside the encodable
  *         56-bit field
@@ -351,10 +352,10 @@ int64_t mmapq_indexed_batch_appender_append_and_commit(MmapqIndexedBatchAppender
  * data:  pointer to the message payload
  * length: number of bytes to write (not including the length prefix)
  * length must be <= region_size - 4 (the 4-byte length prefix). Messages larger
- * than one region are rejected with MMAPQ_EINVAL.
+ * than one region are rejected with MMAPQ_EMSGSIZE.
  *
  * Returns: the zero-based index of the newly appended message within the batch,
- *         or -1 on mapping timeout, or MMAPQ_EINVAL if message exceeds region size,
+ *         or -1 on mapping timeout, or MMAPQ_EMSGSIZE if message exceeds region size,
  *         or MMAPQ_EIO if the next payload file cannot be created, opened or mapped
  */
 int32_t mmapq_mutable_batch_append(MmapqMutableBatch *b, const void *data, int32_t length);
@@ -371,10 +372,10 @@ int32_t mmapq_mutable_batch_append(MmapqMutableBatch *b, const void *data, int32
  * length:  number of payload bytes to reserve
  * out_data: set to a pointer to the reserved payload region on return;
  *                 valid until the next append, region remap, or close
- * length must be <= region_size - 4. Larger values are rejected with MMAPQ_EINVAL.
+ * length must be <= region_size - 4. Larger values are rejected with MMAPQ_EMSGSIZE.
  *
  * Returns: the zero-based index of the reserved message slot within the batch,
- *         or -1 on mapping timeout, or MMAPQ_EINVAL if length exceeds region size,
+ *         or -1 on mapping timeout, or MMAPQ_EMSGSIZE if length exceeds region size,
  *         or MMAPQ_EIO if the next payload file cannot be created, opened or mapped
  */
 int32_t mmapq_mutable_batch_append_reserved(MmapqMutableBatch *b, int32_t length, void **out_data);
@@ -387,7 +388,7 @@ int32_t mmapq_mutable_batch_append_reserved(MmapqMutableBatch *b, int32_t length
  * undefined behaviour.
  *
  * If any individual message exceeds the destination queue's region_size, the
- * function returns MMAPQ_EINVAL immediately. On failure the batch is partially
+ * function returns MMAPQ_EMSGSIZE immediately. On failure the batch is partially
  * populated and must be discarded, not committed.
  *
  * b:  the in-progress batch

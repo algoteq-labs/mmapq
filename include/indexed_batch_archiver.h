@@ -129,7 +129,9 @@ int mmapq_indexed_batch_archiver_archivable_checked(MmapqIndexedBatchArchiver *a
  * index: first unarchived batch index (all prior indices archived);
  *        must be in [0, 2^56 - 1]
  * Returns: 0 on success; MMAPQ_EINVAL if archiver is NULL, index is
- *          outside [0, 2^56 - 1], or the queue is not archivable; while
+ *          outside [0, 2^56 - 1], or an undo covers too many files at
+ *          once; MMAPQ_ENOTARCHIVABLE if the queue was created without
+ *          archiving; while
  *          the queue cannot be opened, the open's code (as
  *          mmapq_indexed_archiver_archive_up_to_index); any other negative
  *          MMAPQ_* code is a failure to read, validate or update the range.

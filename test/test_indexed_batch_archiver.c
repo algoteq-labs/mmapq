@@ -346,7 +346,7 @@ void test_batch_archive_up_to_index_rejects_non_archivable(void)
     TEST_ASSERT_NOT_NULL(arch);
     TEST_ASSERT_NOT_NULL(arch);
     int rc = mmapq_indexed_batch_archiver_archive_up_to_index(arch, 1);
-    TEST_ASSERT_EQUAL_INT(MMAPQ_EINVAL, rc);
+    TEST_ASSERT_EQUAL_INT(MMAPQ_ENOTARCHIVABLE, rc);
     mmapq_indexed_batch_archiver_close(arch);
 }
 
@@ -1405,7 +1405,7 @@ void test_c35_batch_listing_cap_covers_stranded_batch(void)
             TINYB_B_END + MMAPQ_BATCH_MSG_COUNT_SIZE
                 + PAYLOAD_LENGTH_SIZE + 100));
     mmapqi_appender_meta_close(am);
-    TEST_ASSERT_EQUAL_INT64(MMAPQ_EINVAL,
+    TEST_ASSERT_EQUAL_INT64(MMAPQ_EOVERTAKEN,
         mmapq_indexed_batch_appender_commit_batch(a, off_c));
     mmapq_indexed_batch_appender_close(a);
 
@@ -1546,7 +1546,7 @@ void test_c35_batch_listing_cap_is_per_lane(void)
             TINYB_B_END + MMAPQ_BATCH_MSG_COUNT_SIZE
                 + PAYLOAD_LENGTH_SIZE + 100));
     mmapqi_appender_meta_close(am);
-    TEST_ASSERT_EQUAL_INT64(MMAPQ_EINVAL,
+    TEST_ASSERT_EQUAL_INT64(MMAPQ_EOVERTAKEN,
         mmapq_indexed_batch_appender_commit_batch(b0, off_c));
     mmapq_indexed_batch_appender_close(b0);
     mmapq_indexed_batch_appender_close(b1);

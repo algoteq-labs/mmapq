@@ -1045,7 +1045,7 @@ int64_t mmapq_indexed_appender_append(
 {
     if (a == NULL || data == NULL || length <= 0) return MMAPQ_EINVAL;
     if (a->closed) return MMAPQ_ECLOSED;
-    if (length > a->max_message_length) return MMAPQ_EINVAL;
+    if (length > a->max_message_length) return MMAPQ_EMSGSIZE;
 
     int64_t payload_offset;
     int wrc = write_payload(a, data, length, &payload_offset);
@@ -1066,7 +1066,7 @@ int64_t mmapq_indexed_appender_append_uncommitted(
 {
     if (a == NULL || data == NULL || length <= 0) return MMAPQ_EINVAL;
     if (a->closed) return MMAPQ_ECLOSED;
-    if (length > a->max_message_length) return MMAPQ_EINVAL;
+    if (length > a->max_message_length) return MMAPQ_EMSGSIZE;
 
     /* CAND-49 §3.3: the latest uncommitted offset is flag-tracked; the
      * previous flag-tracked offset (if any) moves into the outstanding set.
@@ -1163,13 +1163,13 @@ int64_t mmapq_indexed_appender_commit(
             appender_meta_intent_clear(a->appender_meta);
             if (flagged) a->last_pending_offset = PAYLOAD_ITERATOR_NOT_SET;
             else mmapqi_offset_set_remove(&a->outstanding, payload_offset);
-            return MMAPQ_EINVAL;
+            return MMAPQ_EOVERTAKEN;
         }
     } else if (payload_offset < appender_meta_start_offset(a->appender_meta)) {
         /* overtaken — final: drop tracking (flag or set) */
         if (flagged) a->last_pending_offset = PAYLOAD_ITERATOR_NOT_SET;
         else mmapqi_offset_set_remove(&a->outstanding, payload_offset);
-        return MMAPQ_EINVAL;
+        return MMAPQ_EOVERTAKEN;
     }
 #ifdef MMAPQ_TEST_HOOKS
     if (commit_pre_hook) commit_pre_hook();

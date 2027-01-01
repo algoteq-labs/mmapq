@@ -733,7 +733,7 @@ void test_c54_hole2_single(void)
     /* generation 2: Z @168 is between start_offset (64) and the line
      * (48772) — L(i): EINVAL. Without L(i) it commits into the deleted
      * file. */
-    TEST_ASSERT_EQUAL_INT64(MMAPQ_EINVAL,
+    TEST_ASSERT_EQUAL_INT64(MMAPQ_EOVERTAKEN,
         mmapq_indexed_appender_commit(a, SZ_OFF));
 
     mmapq_indexed_archiver_close(arch);
@@ -791,7 +791,7 @@ void test_c54_hole2_batch(void)
 
     /* generation 2: Z @172 is between start_offset (64) and the line —
      * L(i): EINVAL. Without L(i) it commits into the deleted file. */
-    TEST_ASSERT_EQUAL_INT64(MMAPQ_EINVAL,
+    TEST_ASSERT_EQUAL_INT64(MMAPQ_EOVERTAKEN,
         mmapq_indexed_batch_appender_commit_batch(a, ZB_OFF));
 
     mmapq_indexed_batch_archiver_close(arch);
@@ -836,7 +836,7 @@ void test_c54_l1_semantics_single(void)
     TEST_ASSERT_EQUAL_INT64(BOUND, meta_field("c54p_l1_s", APPENDER_META_ARCHIVE_OFFSET_OFFSET));
 
     /* Z @168: 64 <= 168 < 48772 — committable today, EINVAL under L(i) */
-    TEST_ASSERT_EQUAL_INT64(MMAPQ_EINVAL,
+    TEST_ASSERT_EQUAL_INT64(MMAPQ_EOVERTAKEN,
         mmapq_indexed_appender_commit(a, SZ_OFF));
 
     mmapq_indexed_archiver_close(arch);
@@ -870,7 +870,7 @@ void test_c54_l1_semantics_batch(void)
     TEST_ASSERT_EQUAL_INT64(X_OFF, meta_field("c54p_l1_b", APPENDER_META_START_OFFSET_OFFSET));
     TEST_ASSERT_EQUAL_INT64(BOUND, meta_field("c54p_l1_b", APPENDER_META_ARCHIVE_OFFSET_OFFSET));
 
-    TEST_ASSERT_EQUAL_INT64(MMAPQ_EINVAL,
+    TEST_ASSERT_EQUAL_INT64(MMAPQ_EOVERTAKEN,
         mmapq_indexed_batch_appender_commit_batch(a, ZB_OFF));
 
     mmapq_indexed_batch_archiver_close(arch);

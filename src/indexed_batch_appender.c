@@ -1155,11 +1155,11 @@ int64_t mmapq_indexed_batch_appender_commit_batch(MmapqIndexedBatchAppender *a, 
                  * refused commit holds no claim */
                 appender_meta_intent_clear(a->appender_meta);
                 mmapqi_offset_set_remove(&a->outstanding, batch_offset);
-                return MMAPQ_EINVAL;
+                return MMAPQ_EOVERTAKEN;
             }
         } else if (batch_offset < appender_meta_start_offset(a->appender_meta)) {
             mmapqi_offset_set_remove(&a->outstanding, batch_offset);
-            return MMAPQ_EINVAL;   /* overtaken — final */
+            return MMAPQ_EOVERTAKEN;   /* overtaken — final */
         }
     }
 
@@ -1232,7 +1232,7 @@ int64_t mmapq_indexed_batch_appender_append_and_commit(MmapqIndexedBatchAppender
      * best-effort rollback). The checked start preserves the failure code
      * (ECLOSED/EINVAL/ENOMEM/timeout) — never the -1 collapse. */
     if (a == NULL || data == NULL || length <= 0) return MMAPQ_EINVAL;
-    if (length > a->max_message_length) return MMAPQ_EINVAL;
+    if (length > a->max_message_length) return MMAPQ_EMSGSIZE;
     MmapqMutableBatch *b = NULL;
     int started = mmapq_indexed_batch_appender_start_batch_checked(a, &b);
     if (started != 0) return started;
@@ -1302,7 +1302,7 @@ int32_t mmapq_mutable_batch_append(MmapqMutableBatch *b, const void *data, int32
 {
     if (b == NULL || data == NULL || length <= 0) return MMAPQ_EINVAL;
     MmapqIndexedBatchAppender *a = b->appender;
-    if (length > a->max_message_length) return MMAPQ_EINVAL;
+    if (length > a->max_message_length) return MMAPQ_EMSGSIZE;
     /* Order the previous record's payload bytes before this record's
      * length prefix (and before any padding marker below) — the batch
      * twin of the leading fence in write_payload (indexed_appender.c,
@@ -1327,7 +1327,7 @@ int32_t mmapq_mutable_batch_append_reserved(MmapqMutableBatch *b, int32_t length
 {
     if (b == NULL || out_data == NULL || length <= 0) return MMAPQ_EINVAL;
     MmapqIndexedBatchAppender *a = b->appender;
-    if (length > a->max_message_length) return MMAPQ_EINVAL;
+    if (length > a->max_message_length) return MMAPQ_EMSGSIZE;
     /* Order the previous record's payload bytes before this record's
      * length prefix (and before any padding marker below) — the batch
      * twin of the leading fence in write_payload (indexed_appender.c,
@@ -1357,7 +1357,7 @@ int32_t mmapq_mutable_batch_append_remaining_from(MmapqMutableBatch *b, MmapqBat
     int32_t count = 0;
     while (mmapq_batch_iterator_advance(it)) {
         int32_t msg_len = batch_iterator_current_length(it);
-        if (msg_len > region_sz - PAYLOAD_LENGTH_SIZE) return MMAPQ_EINVAL;
+        if (msg_len > region_sz - PAYLOAD_LENGTH_SIZE) return MMAPQ_EMSGSIZE;
         int rc = mmapq_mutable_batch_append(b, batch_iterator_current_data(it), msg_len);
         if (rc < 0) return rc;
         count++;
