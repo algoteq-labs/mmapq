@@ -2493,7 +2493,7 @@ void test_an_appender_creates_the_archive_lock(void)
     TEST_ASSERT_EQUAL_INT_MESSAGE(0, access(lockpath, F_OK), "no lock file after opening an appender");
 
     /* A queue from an earlier version has none: the next appender creates it,
-     * and does not fail if it cannot (a directory in its place). */
+     * and does not fail if it cannot (a link to nowhere in its place). */
     mmapq_indexed_appender_close(a);
     TEST_ASSERT_EQUAL_INT(0, unlink(lockpath));
     a = tiny_archivable_appender();

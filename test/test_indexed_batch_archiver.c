@@ -639,6 +639,50 @@ void test_a_batch_appender_creates_the_archive_lock(void)
     mmapq_indexed_batch_appender_close(a);
 }
 
+/* A queue that cannot be archived never needs the lock. */
+void test_no_archive_lock_for_a_batch_queue_that_cannot_be_archived(void)
+{
+    char path[512];
+    MmapqIndexedBatchQueue *q = NULL; MmapqIndexedBatchAppender *a = NULL;
+    TEST_ASSERT_EQUAL_INT(0, mmapq_indexed_batch_queue_create(DIR, QUEUE, TINY_REGION, 4, 1, TINY_FILE, 0, TIMEOUT,
+                                                              /* archivable= */ 0, NULL, NULL, &q));
+    TEST_ASSERT_EQUAL_INT(0, mmapq_indexed_batch_queue_create_appender(q, &a));
+    snprintf(path, sizeof(path), "%s/%s/archive.lock", DIR, QUEUE);
+    TEST_ASSERT_EQUAL_INT(-1, access(path, F_OK));
+    mmapq_indexed_batch_appender_close(a);
+    mmapq_indexed_batch_queue_close(q);
+}
+
+/* The live pass meets a live entry whose appender has no meta file: start_offset
+ * goes back. That it also does when the pass cannot find the end of the queue is
+ * in archive_failure_probe.c. */
+void test_batch_archiver_restores_boundary_when_a_meta_file_is_missing(void)
+{
+    char msg[1000]; memset(msg, 'm', sizeof(msg));
+    MmapqIndexedBatchAppender *a0 = tiny_archivable_batch_appender(0), *a1 = tiny_archivable_batch_appender(1);
+    for (int i = 0; i < 6; i++)
+        TEST_ASSERT_EQUAL_INT64(i, commit_one_msg_batch(i == 5 ? a1 : a0, msg, (int32_t)sizeof(msg)));
+    MmapqIndexedBatchArchiver *arch = tiny_batch_archiver();
+    TEST_ASSERT_EQUAL_INT(0, mmapq_indexed_batch_archiver_archive_up_to_index(arch, 1));
+    mmapq_indexed_batch_archiver_close(arch);       /* it has lane 1's meta file open */
+    arch = tiny_batch_archiver();
+    int64_t before = batch_arch_start_offset(arch, 0);
+
+    char meta[512], aside[520];
+    snprintf(meta, sizeof(meta), "%s/%s/appender_meta_1", DIR, QUEUE);
+    snprintf(aside, sizeof(aside), "%s.aside", meta);
+    TEST_ASSERT_EQUAL_INT(0, rename(meta, aside));
+    int rc = mmapq_indexed_batch_archiver_archive_up_to_index(arch, 4);
+    TEST_ASSERT_EQUAL_INT(0, rename(aside, meta));
+
+    TEST_ASSERT_EQUAL_INT(MMAPQ_ECORRUPT, rc);
+    TEST_ASSERT_EQUAL_INT64(4, mmapq_indexed_batch_archiver_start_index(arch));   /* published, and it stands */
+    TEST_ASSERT_EQUAL_INT64_MESSAGE(before, batch_arch_start_offset(arch, 0), "start_offset was not put back");
+    mmapq_indexed_batch_archiver_close(arch);
+    mmapq_indexed_batch_appender_close(a0);
+    mmapq_indexed_batch_appender_close(a1);
+}
+
 /* A read failure in the live pass, after the boundaries were published: every
  * start_offset goes back to its value before the call, the new start_index
  * stands, and the error is returned. Two lanes, so that each is put back to its
@@ -2190,7 +2234,9 @@ int main(void)
     RUN_TEST(test_batch_appender_rejoin_over_abandoned_batch);
     RUN_TEST(test_batch_archiver_in_order_boundary_unchanged);
     RUN_TEST(test_a_batch_appender_creates_the_archive_lock);
+    RUN_TEST(test_no_archive_lock_for_a_batch_queue_that_cannot_be_archived);
     RUN_TEST(test_batch_archiver_live_pass_failure_restores_boundary);
+    RUN_TEST(test_batch_archiver_restores_boundary_when_a_meta_file_is_missing);
     RUN_TEST(test_batch_appender_rejoin_after_payload_file_deleted);
     RUN_TEST(test_doc01_batch_rejoin_after_reclaim_recreates_nothing);
 

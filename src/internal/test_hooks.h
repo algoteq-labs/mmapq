@@ -122,9 +122,11 @@ void mmapq_test_hook_set_meta_ro_pre_open(void (*fn)(const char *path));
 void mmapq_test_hook_set_rw_extend_pre(void (*fn)(const char *path, int64_t current, int64_t min_length));
 
 /* populate_write_errno: while nonzero, the read-write mapper's map-time
- * MADV_POPULATE_WRITE fails with it, as on a kernel without the call, so the
- * suite reaches the MAP_POPULATE + pre-touch fallback. 0 disarms. The getter
- * counts forced failures since the last set. */
+ * MADV_POPULATE_WRITE fails with it. EINVAL is a kernel without the call: the
+ * suite reaches the MAP_POPULATE + pre-touch fallback. Any other value reaches
+ * it only if the blocks are reserved; EFAULT and EHWPOISON never do, and with
+ * no_fallocate nothing but EINVAL does. 0 disarms. The getter counts forced
+ * failures since the last set. */
 void mmapq_test_hook_set_populate_write_errno(int err);
 int  mmapq_test_hook_populate_write_failures(void);
 /* no_fallocate: while nonzero, the read-write mapper behaves as on a

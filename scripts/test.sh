@@ -317,6 +317,9 @@ run_test() {
     if [ "$test" = test_alloc_fail_paths ]; then
         extra_ldflags="-Wl,--wrap=calloc -Wl,--wrap=realloc"
     fi
+    if [ "$test" = test_file_mapper_single_rw ]; then
+        extra_ldflags="-Wl,--wrap=mmap"
+    fi
     if [ "$test" = test_flock_faults ]; then
         extra_ldflags="-Wl,--wrap=flock -Wl,--wrap=fstat -Wl,--wrap=pwrite -Wl,--wrap=ftruncate"
     fi

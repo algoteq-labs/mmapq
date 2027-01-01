@@ -5,6 +5,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <unistd.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <stdint.h>
 #include <pthread.h>
@@ -35,6 +36,17 @@ void tearDown(void)
         fm = NULL;
     }
     unlink(TEST_FILE);
+}
+
+/* The library's mmap, which test.sh links through here: the next call can fail. */
+static _Atomic int mmap_errno;      /* 0: do not fail */
+void *__real_mmap(void *addr, size_t length, int prot, int flags, int fd, off_t offset) __attribute__((weak));
+void *__wrap_mmap(void *addr, size_t length, int prot, int flags, int fd, off_t offset);
+void *__wrap_mmap(void *addr, size_t length, int prot, int flags, int fd, off_t offset)
+{
+    int err = atomic_exchange(&mmap_errno, 0);
+    if (err != 0) { errno = err; return MAP_FAILED; }
+    return __real_mmap(addr, length, prot, flags, fd, offset);
 }
 
 /* ── map tests ───────────────────────────────────────────────────────────── */
@@ -311,6 +323,15 @@ void test_rw_map_reports_unwritable_region(void)
     first = file_mapper_map(a, 2 * GROW_REGION, GROW_REGION);
     mmapq_test_hook_set_populate_write_errno(0);
     TEST_ASSERT_TRUE_MESSAGE(first == FILE_MAPPER_IO_ERROR, "the map did not report the memory error");
+    /* Nor in a mapper that has its blocks reserved and no reason yet to check them. */
+    FileMapper *c = NULL;
+    TEST_ASSERT_EQUAL_INT(0, mmapqi_file_mapper_single_rw_create(
+        GROW_FILE, 16 * GROW_REGION, mmapqi_file_init_none, NULL, 0, &c));
+    mmapq_test_hook_set_populate_write_errno(EHWPOISON);
+    first = file_mapper_map(c, 3 * GROW_REGION, GROW_REGION);
+    mmapq_test_hook_set_populate_write_errno(0);
+    file_mapper_close(c); mmapqi_file_mapper_destroy(c);
+    TEST_ASSERT_TRUE_MESSAGE(first == FILE_MAPPER_IO_ERROR, "a reserved region with a memory error was handed out");
     file_mapper_close(a); mmapqi_file_mapper_destroy(a);
     file_mapper_close(b); mmapqi_file_mapper_destroy(b);
     unlink(GROW_FILE);
@@ -337,6 +358,10 @@ static void test_rw_map_refuses_a_region_it_could_not_check(void)
     mmapq_test_hook_set_populate_write_errno(0);
     TEST_ASSERT_TRUE_MESSAGE(file_mapper_is_address(addr), "a reserved region was refused");
     file_mapper_unmap(m, addr, 0, GROW_REGION);
+    atomic_store(&mmap_errno, ENOMEM);                   /* its first map, for the preparation, fails */
+    addr = file_mapper_map(m, 5 * GROW_REGION, GROW_REGION);
+    TEST_ASSERT_TRUE_MESSAGE(file_mapper_is_address(addr), "a reserved region was refused");
+    file_mapper_unmap(m, addr, 5 * GROW_REGION, GROW_REGION);
 
     mmapq_test_hook_set_no_fallocate(1);
     for (size_t i = 0; i < sizeof unchecked / sizeof unchecked[0]; i++) {
@@ -353,6 +378,14 @@ static void test_rw_map_refuses_a_region_it_could_not_check(void)
         TEST_ASSERT_TRUE_MESSAGE(file_mapper_is_address(addr), "the map did not recover");
         file_mapper_unmap(m, addr, at, GROW_REGION);
     }
+
+    /* The same when the region could not even be mapped for the preparation: the
+     * map after it must not hand the region out. Reserved, it may. */
+    atomic_store(&mmap_errno, ENOMEM);
+    addr = file_mapper_map(m, 3 * GROW_REGION, GROW_REGION);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, atomic_exchange(&mmap_errno, 0), "the library's mmap does not come through here");
+    if (addr != FILE_MAPPER_IO_ERROR) mmapq_test_hook_set_no_fallocate(0);
+    TEST_ASSERT_TRUE_MESSAGE(addr == FILE_MAPPER_IO_ERROR, "a region that could not be mapped for its check was handed out");
 
     /* A kernel without the call: nothing can be checked there, and queues work as before. */
     mmapq_test_hook_set_populate_write_errno(EINVAL);
