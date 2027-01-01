@@ -198,8 +198,8 @@ cat payload_7_* | tr -d '\0' | wc -c
   still be read, so export them and recreate the queue as above.
 
 **The whole queue.** Every open is refused with `MMAPQ_ESCHEMA` or
-`MMAPQ_ECORRUPT`, or the queue works but archiving returns `MMAPQ_EINVAL`
-although it was created as archivable:
+`MMAPQ_ECORRUPT`, or the queue works but archiving returns
+`MMAPQ_ENOTARCHIVABLE` although it was created as archivable:
 
 ```
 cd /data/orders

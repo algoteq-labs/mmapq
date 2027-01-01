@@ -78,7 +78,7 @@ replay-based testing and debugging.
   filesystem without shared writable memory mappings backed by the page
   cache (some FUSE and sandbox filesystems). mmapq writes through
   `MAP_SHARED` mappings; where they are not supported, a typical symptom
-  is `MMAPQ_EIO` (Rust `Eio`, Python `MmapqError`) on the first write.
+  is `MMAPQ_EIO` (Rust `Eio`, Python `QueueIOError`) on the first write.
   Even with such mappings, a filesystem without `fallocate` can lose
   messages without an error when it is full (see
   [error codes](../reference/error-codes.md)).

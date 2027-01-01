@@ -8,7 +8,7 @@ its own and stays with the version you are reading.
 Keep only library-created queue files in the queue directory. Listing
 recognises names. A dangling symlink with a canonical filename can appear
 in the results. A directory read or lock failure returns `MMAPQ_EIO`
-(`MmapError::Eio` in Rust, `MmapqError` in Python). Correct the cause and
+(`MmapError::Eio` in Rust, `QueueIOError` in Python). Correct the cause and
 retry. A failed re-list prevents deletion. If an unlink fails partway
 through reclamation, earlier deletions stand and a retry skips them.
 
@@ -21,7 +21,7 @@ Archiving is two separate things:
    hand deletion is safe under the rule below.
 
 Only a queue created archivable can be archived: on any other,
-`archive_up_to_index` returns `MMAPQ_EINVAL`. A queue's files are written
+`archive_up_to_index` returns `MMAPQ_ENOTARCHIVABLE`. A queue's files are written
 when its first appender is created, from the settings of the queue handle
 that appender came from. The settings stored then — `archivable`,
 `region_size`, `max_file_size` and `start_index` — are fixed: every later
@@ -189,6 +189,14 @@ provides what makes this work, under three rules:
    cursor: an unpositioned poller starts at whatever `start_index` is at
    its first poll, which is later than S if an archive ran in between —
    the entries from S to there would be skipped without an ARCHIVED.
+   **Check both calls for an error before you load anything.** In C,
+   `start_index()` returns -1 and the move returns 0 with
+   `mmapq_indexed_poller_last_error()` set; in Rust and Python the error is
+   returned or raised. A queue that cannot be read for a moment is not a new
+   queue: to go on with the empty state would skip everything archived.
+   Rule 3 also holds for a consumer that starts before the queue exists: S is
+   0, the move succeeds, and if entries are written and archived before the
+   first poll, that poll returns ARCHIVED.
 
 A snapshot whose N is below the current `start_index` is useless after
 reclamation unless you kept the copies (step 2 of the production loop).
@@ -214,8 +222,8 @@ the application when a checkpoint has fallen behind:
   entries are not delivered.
 - **To recover**, follow rule 3: read `start_index()` as S, call
   `move_to_index(S)`, then load snapshot S. `move_to_index()` refuses an
-  archived index (it returns false — 0 in C — and leaves the cursor where
-  it was): if another archive moved `start_index` past S in the meantime,
+  archived index (it returns false — 0 in C, without an error — and leaves
+  the cursor where it was): if another archive moved `start_index` past S in the meantime,
   start again from reading `start_index()`. The retry ends because every
   archive point is a durable snapshot (rule 2).
 - **`start_index` is one ID for the whole queue.** Every consumer state that
@@ -281,7 +289,7 @@ def snapshot_and_archive(poller, state, save_snapshot, archiver):
 - Dead payloads left by a crash are referenced by no header, so they never
   hold a boundary back.
 - An uncommitted payload below the archive line can never become live;
-  committing it returns `MMAPQ_EINVAL` — append it again instead. This is
+  committing it returns `MMAPQ_EOVERTAKEN` — append it again instead. This is
   what makes reclamation safe under resequenced commits
   ([chapter 4](04-resequenced-commits.md)).
 

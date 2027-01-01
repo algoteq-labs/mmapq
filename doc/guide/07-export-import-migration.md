@@ -23,6 +23,11 @@ combinations are supported:
 | `mmapq_batch_queue_transfer_import` | batched | batch queue | Direct batch commit |
 | `mmapq_batch_queue_transfer_import_flat_stream` | flat | batch queue | 1-msg batches |
 
+**After a failed import or copy**, the messages before the error are in the
+destination. Do not simply run it again with append mode, which would write
+them twice. If the import created the destination, delete that queue and
+start over. Otherwise go on after the last message that arrived.
+
 **Start index mode** controls how the stream's `start_index` metadata is
 interpreted:
 

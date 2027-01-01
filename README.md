@@ -187,7 +187,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut appender = q.create_appender()?;
     let index = appender.append(b"hello world")?;
     let mut poller = q.create_poller()?;
-    poller.move_to_index(index);
+    poller.move_to_index(index)?;
     poller.poll(|_index, _appender_id, data| {
         println!("Received: {:?}", std::str::from_utf8(data));
         NextMove::Advance

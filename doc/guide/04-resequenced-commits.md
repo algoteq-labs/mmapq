@@ -135,8 +135,9 @@ assumes a queue created at zero. A nonzero initial index is also possible.
 On a fresh reader, `last_index()` can return −1 on an empty queue, after
 all committed entries have been archived, or on discovery failure. A
 reused reader can retain a cached tail below `start_index()`. Neither
-case alone tells you where to restart. Rust and Python readers do not
-expose C's `last_error`. Validate the prefix against a trusted source.
+case alone tells you where to restart. In C, `last_error` tells a failure
+from an empty queue; Rust returns an error and Python raises it. Validate the
+prefix against a trusted source.
 
 ```c
 /* 1. Pause archiving and use a fresh reader. Check discovery before
@@ -145,6 +146,7 @@ expose C's `last_error`. Validate the prefix against a trusted source.
 int64_t tail = mmapq_indexed_reader_last_index(r);
 if (mmapq_indexed_reader_last_error(r) != 0) return RECOVERY_FAILED;
 int64_t start = mmapq_indexed_reader_start_index(r);
+if (start < 0) return RECOVERY_FAILED;
 int64_t next_seq = 0;
 bool found = false;
 MmapqReadingContext ctx;

@@ -222,7 +222,8 @@ replay_committed_events(&state, evt_q);
 
 /* 2. Position the command poller after the last command whose batch
       committed — the event stream records how far processing got. */
-mmapq_indexed_poller_move_to_index(commands, last_processed_command(&state) + 1);
+if (!mmapq_indexed_poller_move_to_index(commands, last_processed_command(&state) + 1))
+    return START_FAILED;   /* never poll from a position you did not ask for */
 
 /* 3. The loop. One command in, one batch out, atomically. */
 MmapqNextMove on_command(int64_t index, uint8_t src, const void *cmd, int32_t len, void *ctx) {

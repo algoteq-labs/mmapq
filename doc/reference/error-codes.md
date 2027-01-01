@@ -12,7 +12,7 @@ error, or on-disk corruption — retrying the identical call fails again.
 
 | Code | Value | Meaning | Retryable | Rust variant (`mmapq-rs`) | Python exception (`mmapq-py`) |
 |---|---|---|---|---|---|
-| `MMAPQ_ETIMEDOUT` | -1 | Mapping timeout (a region was not mapped in time), or a transient OS condition (interrupted call, file-descriptor limit, lock contention) | **Yes** — transient | `MmapError::MapTimedOut` | `MmapqError` |
+| `MMAPQ_ETIMEDOUT` | -1 | Mapping timeout (a region was not mapped in time), or a transient OS condition (interrupted call, file-descriptor limit, lock contention) | **Yes** — transient | `MmapError::MapTimedOut` | `QueueTimeoutError` (`ArchiveOpenTimeoutError` from an archive open) |
 | `MMAPQ_EINVAL` | -2 | Invalid argument (NULL, zero length, index out of range) | No — caller bug | `MmapError::InvalidArgument` | `ValueError` |
 | `MMAPQ_ECLOSED` | -3 | Operation on a closed handle | No | `MmapError::QueueClosed` | `QueueClosedError` |
 | `MMAPQ_ECORRUPT` | -4 | On-disk corruption detected; also a malformed export stream. Note: a version-1 stream that fails to parse may be a legacy big-endian Java export — re-export it with a fixed Java (version 2) | No — recreate the queue (restore history via export/import) | `MmapError::Corrupt` | `QueueCorruptError` |
@@ -21,9 +21,28 @@ error, or on-disk corruption — retrying the identical call fails again.
 | `MMAPQ_ENOENT` | -7 | File or queue does not exist (including a missing base directory) | No | `MmapError::FileNotFound` | `QueueFileNotFoundError` (subclass of both `MmapqError` and `FileNotFoundError`) |
 | `MMAPQ_EIDCONFLICT` | -8 | Requested appender ID already in use (a killed writer's lane stays taken until it is released for the dead process: `mmapq-ids --unset`, or the bindings' `release_dead_appender_id`) | No — release the ID first | `MmapError::IdConflict` | `AppenderIdConflictError` |
 | `MMAPQ_ENOMEM` | -9 | Internal allocation failure | Back off; do not retry in a hot loop | `MmapError::OutOfMemory` | `MmapOutOfMemoryError` |
-| `MMAPQ_EIO` | -10 | I/O error on a queue file or directory: a write failed, or it cannot be created or opened (permission denied, a path component that is not a directory, a read-only or full filesystem, a filesystem without shared `mmap`) | After fixing the cause | `MmapError::Eio` | `MmapqError` |
+| `MMAPQ_EIO` | -10 | I/O error on a queue file or directory: a write failed, or it cannot be created or opened (permission denied, a path component that is not a directory, a read-only or full filesystem, a filesystem without shared `mmap`) | After fixing the cause | `MmapError::Eio` | `QueueIOError` (`ArchiveOpenIOError` from an archive open) |
 | `MMAPQ_ENOTREADY` | -11 | Meta file exists but is not yet fully initialised (a concurrent creator is still writing it) | **Yes** — transient | `MmapError::NotReady` | `QueueNotReadyError` (`ArchiveOpenNotReadyError` from an archive open; both subclasses of `MmapqError`) |
 | `MMAPQ_ECALLBACK` | -12 | The appender-ID mapper callback aborted a transfer; cleanup completed | No — the transfer stopped cleanly | `MmapError::CallbackAborted` | `MmapqError` |
+| `MMAPQ_EMSGSIZE` | -13 | The message is longer than a region allows: `region_size - 4` bytes | No — split it, or create the queue with larger regions | `MmapError::MessageTooLong` | `MessageTooLongError` (a `ValueError`) |
+| `MMAPQ_ENOTARCHIVABLE` | -14 | The queue was created without archiving | No | `MmapError::NotArchivable` | `NotArchivableError` (a `ValueError`) |
+| `MMAPQ_EOVERTAKEN` | -15 | An uncommitted message was committed too late: archiving has passed it | No — final for that message; append it again from your own copy | `MmapError::Overtaken` | `OvertakenError` (a `ValueError`) |
+
+## What to do after an error
+
+The code says why a call stopped. What may be repeated depends on the call:
+
+| Call | After an error |
+|---|---|
+| Poll, read | Nothing was skipped. Repeat the call, after a timeout at once, otherwise after fixing the cause. |
+| Append (`append`, batch `append_and_commit`) | Nothing was committed. Repeat the call as above. The failed attempt can leave an uncommitted copy of the message, which the uncommitted iterator returns later, also after a restart. Do not commit that copy as well. |
+| Move of a poller | The cursor is where it was. **Do not poll as if it had moved**: old messages can be delivered again. Repeat the move first. |
+| `start_index`, `last_index` (-1), `exists`, `has_entry` (0) | There is no answer. Do not take it for an empty or a new queue. Repeat the call. |
+| Publishing a batch (`mmapq_mutable_batch_complete`) | The batch handle is either still open, or the batch is staged: written, but not visible. Publish a staged batch with `commit_batch` and its offset, which the uncommitted-batches iterator finds. Writing the batch again as well would publish it twice. |
+| Committing a message or a batch | Repeat it. After `MMAPQ_EOVERTAKEN` the library no longer knows the offset, and a second commit returns `MMAPQ_EINVAL`. |
+| Import or copy | **Do not simply repeat it.** The messages before the error are committed in the destination, and an append-mode repeat duplicates them. If this call created the destination, delete that queue and start over. Otherwise continue after the last message that arrived. |
+| Export | Throw away the output and export again. |
+| Archiving (`archive_up_to_index`) | **The start index may have moved already, so keep the snapshot.** Read `start_index` again. If it moved, repeating the call returns 0 and does nothing; the next archive further on makes the files reclaimable. If it did not, repeat the call. |
 
 Notes:
 
@@ -31,6 +50,11 @@ Notes:
   `MMAPQ_POLL_ERROR` and the code is available via
   `mmapq_indexed_poller_last_error()`. A header-read mapping timeout is
   always `POLL_ERROR` + `MMAPQ_ETIMEDOUT`, never end-of-stream.
+- A move of a poller, and `start_index`, `exists` and `last_index`, return
+  0 or -1 on an error and keep the code in `last_error`; in Rust and Python
+  they return or raise it. An archiver has no `last_error`:
+  `archivable_checked()` returns the code. A queue that does not exist yet, or
+  that is being created, is empty for these calls, not an error.
 - An unknown negative code maps to `MmapError::UnexpectedCode` (Rust) or
   the base `MmapqError` (Python) — forward-compatible with codes added
   after the binding was built.

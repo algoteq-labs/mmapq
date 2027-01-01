@@ -94,7 +94,7 @@ re-check lowers `start_offset` to 0:
   passes your uncommitted messages.
 - Committing an offset the application holds is governed by
   `max(start_offset, archive_offset)` (CAND-54 ruling 1): an uncommitted
-  payload below the archive line is uncommittable (EINVAL) — the pre-CAND-54
+  payload below the archive line is uncommittable (`MMAPQ_EOVERTAKEN`) — the pre-CAND-54
   rule ("commit governed by `start_offset` alone") let such a payload commit
   while the iterator would never yield it after a restart. The commit slow
   path's fence/re-check/min are unchanged (L(iv)).

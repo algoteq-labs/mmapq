@@ -50,7 +50,7 @@ The queue makes the following layout guarantees, and no others:
 3. **A message never straddles a region boundary.** A record — the 4-byte length prefix and
    its payload — always lies entirely within one region:
    - `max_message_length` is `region_size − 4`; a longer append is rejected with
-     `MMAPQ_EINVAL`, as is a length of zero or less (zero is the end-of-stream value, §2.3).
+     `MMAPQ_EMSGSIZE`, and a length of zero or less with `MMAPQ_EINVAL` (zero is the end-of-stream value, §2.3).
    - If the space left in the current region cannot hold the next record, the appender moves
      to the next region and leaves a padding marker:
      - **long padding** (more than 4 bytes left): a negative length `−(remaining − 4)` is

@@ -136,7 +136,7 @@ moved by two added includes, sites unchanged.)
 
 ### header_reader.c — 1 (all I)
 
-Lines 84. Internal dispatch fatal check (WRAP_UNWRAPPED in mmapqi_header_read). (POLL-ARCH-01: line moved by the test-hook block above it, site unchanged. READ-PERM-EOS-01: moved by WRAP_IO_ERROR joining the "treat as unwritten" set, site unchanged — WRAP_IO_ERROR no longer reaches it. Moved by an added include, site unchanged.)
+Lines 85. Internal dispatch fatal check (WRAP_UNWRAPPED in mmapqi_header_read). (POLL-ARCH-01: line moved by the test-hook block above it, site unchanged. READ-PERM-EOS-01: moved by WRAP_IO_ERROR joining the "treat as unwritten" set, site unchanged — WRAP_IO_ERROR no longer reaches it. Moved by an added include, site unchanged. 0.3.0: moved by a comment above it, site unchanged.)
 
 ### header_reader.h — 1 (all I)
 
@@ -158,13 +158,13 @@ Lines 84. Internal dispatch fatal check (WRAP_UNWRAPPED in mmapqi_header_read). 
 
 | Line | Disposition | Verified |
 |---|---|---|
-| 219 length + 4 > region_size | I | Phase 6a converted. Guarded by EINVAL checks at public entry points. (CAND-49: line moved, site unchanged; CAND-54: moved again by the archivable-field struct addition, site unchanged; CAND-50: moved by the torn-tail leading fence, then back by the item-5 payload_iter field removal, site unchanged; CAND-58: moved by the walk-accessor struct fields, site unchanged; APPEND-HOTPATH-01: moved by the cold-frontier-loop split, site unchanged; moved again by the framing-only crash-contract comment on the leading fence, site unchanged; 0.3.0 re-touch: moved by the two includes and the atomic positions, site unchanged; moved by the queue_files.h include, site unchanged.) |
+| 219 length + 4 > region_size | I | Phase 6a converted. Guarded by the EMSGSIZE checks at the public entry points. (CAND-49: line moved, site unchanged; CAND-54: moved again by the archivable-field struct addition, site unchanged; CAND-50: moved by the torn-tail leading fence, then back by the item-5 payload_iter field removal, site unchanged; CAND-58: moved by the walk-accessor struct fields, site unchanged; APPEND-HOTPATH-01: moved by the cold-frontier-loop split, site unchanged; moved again by the framing-only crash-contract comment on the leading fence, site unchanged; 0.3.0 re-touch: moved by the two includes and the atomic positions, site unchanged; moved by the queue_files.h include, site unchanged.) |
 
 ### indexed_poller.c — 1 (1 I)
 
 | Line | Disposition | Verified |
 |---|---|---|
-| 260 unknown handler directive | I | Internal: MMAP_ASSERT(0) guards unreachable default in switch. (INIT-LATCH-EIO-01: moved by the meta-init latch line, site unchanged. ALLOC-FAIL-01: moved by the meta-init latch line, site unchanged. CAND-17: line moved, site unchanged. DOC-01: moved by the X6 comment rewrite above it, site unchanged. POLL-ARCH-01: moved by the failure-path re-check blocks above it, site unchanged. PERMANENT-NOT-TRANSIENT: moved by the payload-miss classification above it, site unchanged.) |
+| 265 unknown handler directive | I | Internal: MMAP_ASSERT(0) guards unreachable default in switch. (INIT-LATCH-EIO-01: moved by the meta-init latch line, site unchanged. ALLOC-FAIL-01: moved by the meta-init latch line, site unchanged. CAND-17: line moved, site unchanged. DOC-01: moved by the X6 comment rewrite above it, site unchanged. POLL-ARCH-01: moved by the failure-path re-check blocks above it, site unchanged. PERMANENT-NOT-TRANSIENT: moved by the payload-miss classification above it, site unchanged. 0.3.0: moved by the rule for a position taken before the queue exists, site unchanged.) |
 
 ### indexed_reader.c — 1 (0 V)
 

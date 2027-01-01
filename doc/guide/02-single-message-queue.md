@@ -60,7 +60,8 @@ See `examples/demo.c` for a complete producer/consumer.
   storage; OS writeback decides when file-backed writes reach disk. See
   [chapter 5](05-crash-and-restart.md) for exactly what survives what.
 - Consumers own their progress: the library persists no consumer position.
-  Save an index and `move_to_index()` on reopen.
+  Save an index and `move_to_index()` on reopen. Check the result before you
+  poll: a move that failed leaves the cursor where it was.
 - Poll results: `MMAPQ_POLL_ADVANCED`, `MMAPQ_POLL_END_OF_STREAM`,
   `MMAPQ_POLL_ERROR` (the code is then in
   `mmapq_indexed_poller_last_error()` — a mapping timeout there is

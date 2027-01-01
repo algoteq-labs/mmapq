@@ -69,7 +69,7 @@ computed with that in mind.
   live_floor, intent)`, and the published header is visible to the
   live-floor scan.
 - **I2** An uncommitted payload below the archive line can never become
-  live (CAND-54 L(i)): committing it returns `MMAPQ_EINVAL` — the commit
+  live (CAND-54 L(i)): committing it returns `MMAPQ_EOVERTAKEN` — the commit
   pre-check floors at `max(start_offset, archive_offset)`. Append it again
   instead.
 - **I3** Forward archiving never sets `start_offset` above the lowest live
@@ -149,7 +149,7 @@ hold the boundary back: reclamation after a crash works as before.
      under a stalled commit.
   2. Load `start_offset` and `archive_offset` (both seq_cst). If `offset`
      is below `max` of the two, clear the intent and return
-     `MMAPQ_EINVAL`: the payload has been overtaken by archiving and may
+     `MMAPQ_EOVERTAKEN`: the payload has been overtaken by archiving and may
      already be listed. (The line floors the check — L(i): a commit
      re-check can lower `start_offset` below the line, so `start_offset`
      alone is not the floor.)
@@ -179,7 +179,7 @@ boundary can never reach it and no check is needed — the fast path's batch
 form. The deferred commit (`commit_batch`, for staged batches) is
 membership-gated, then runs the CAND-54 sequence above (intent, pre-check
 against `max(start_offset, archive_offset)`, publish CAS, fence, re-check,
-min, clear last) — an overtaken batch returns `MMAPQ_EINVAL` (final — it
+min, clear last) — an overtaken batch returns `MMAPQ_EOVERTAKEN` (final — it
 can never become live).
 A running batch commit that raced an archive therefore never stays live
 below the boundary; one killed between its CAS and its re-check can (see

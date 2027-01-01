@@ -46,11 +46,12 @@ must not be interpreted as an existing queue's authoritative disk geometry.
 | Feature | C | Rust | Python |
 |---|---|---|---|
 | Atomic append-and-commit | ✓ | ✓ | ✓ |
-| Append uncommitted + explicit commit | ✓ (on archivable queues the overtaken pre-check floors at the archive line — EINVAL below it; tests `test_c54_l1_semantics_*` in `test/test_cand54_pins.c`) | ✓ | ✓ |
+| Append uncommitted + explicit commit | ✓ (on archivable queues the overtaken pre-check floors at the archive line — `MMAPQ_EOVERTAKEN` below it; tests `test_c54_l1_semantics_*` in `test/test_cand54_pins.c`) | ✓ | ✓ |
 | Appender with specific ID (single-message + batch) | ✓ | ✓ | ✓ |
 | Appender ID / current index / start offset accessors | ✓ | ✓ | ◐ id only |
 | Uncommitted payload iterator (recovery walk, archive line → end) | ✓ `mmapq_indexed_appender_uncommitted_iterator_checked` + `mmapq_uncommitted_iterator_next` in `src/indexed_appender.c`; test `test_uncommitted_iterator_finds_uncommitted` in `test/test_indexed_queue.c` | ✓ `uncommitted_iter` in `../mmapq-rs/src/appender.rs` + `UncommittedIter::next` in `../mmapq-rs/src/uncommitted.rs`; test `uncommitted_iter_finds_uncommitted` in `../mmapq-rs/tests/recovery.rs` | ✓ `uncommitted` in `../mmapq-py/src/mmapq/single_appender.py`; test `test_uncommitted_finds_uncommitted` in `../mmapq-py/tests/test_recovery.py` |
 | Zero-length append rejected (`MMAPQ_EINVAL`) at runtime | ✓ | ✓ `Err(InvalidArgument)` | ✓ raises `ValueError` |
+| Message longer than `region_size - 4` rejected (`MMAPQ_EMSGSIZE`) | ✓ | ✓ `Err(MessageTooLong)` | ✓ raises `MessageTooLongError` |
 | Crash recovery: appender resumes position after restart | ✓ | ✓ (via C) | ✓ (via C) |
 
 ## Batch appending
@@ -72,7 +73,7 @@ must not be interpreted as an existing queue's authoritative disk geometry.
 | Feature | C | Rust | Python |
 |---|---|---|---|
 | Poll with handler; ADVANCE / STOP / RETREAT flow control | ✓ | ✓ (panic-safe trampoline) | ✓ |
-| move_to_index / start / end / last | ✓ | ✓ | ✓ |
+| move_to_index / start / end / last; a read error is reported and the cursor stays; a position taken before the queue exists holds (`test/test_position_errors.c`) | ✓ | ✓ returns `Result` | ✓ raises |
 | exists(index), current index accessors | ✓ | ✓ | ✓ |
 | Batch poller (same controls, batch granularity) | ✓ | ✓ | ✓ |
 
@@ -102,7 +103,7 @@ Regression: `../mmapq-py/tests/test_reader_borrowing.py`
 | Feature | C | Rust | Python |
 |---|---|---|---|
 | Archiver create / archivable check | ✓ `mmapq_indexed_archiver_archivable_checked` + `mmapq_indexed_batch_archiver_archivable_checked` in `src/indexed_archiver.c`, `src/indexed_batch_archiver.c`; tests `test_c60_archivable_checked_missing_meta_is_enoent`, `test_c60_archivable_checked_transient_retry_same_handle`, `test_c60_archivable_checked_short_meta_is_enotready`, `test_c60_archivable_checked_sticky_is_stable` + batch twins | ✓ `IndexedArchiver::archivable()` / `IndexedBatchArchiver::archivable()` in `../mmapq-rs/src/archiver.rs`, `../mmapq-rs/src/batch/batch_archiver.rs`; tests `archiver_archivable_reports_the_stored_flag`, `archiver_archivable_retryable_until_first_appender` + batch twins (`../mmapq-rs/tests/archivable.rs`) | ✓ `IndexedArchiver.archivable()` / `IndexedBatchArchiver.archivable()` in `../mmapq-py/src/mmapq/archiver.py`; tests `test_archiver_on_archivable_queue`, `test_archiver_rejects_non_archivable` (`../mmapq-py/tests/test_queue.py`) |
-| archive_up_to_index (advances start_index; returns `MMAPQ_EINVAL` on non-archivable) | ✓ `mmapq_indexed_archiver_archive_up_to_index` + `mmapq_indexed_batch_archiver_archive_up_to_index`; tests `test_archiver_archive_forward_updates_start_index`, `test_archive_up_to_index_rejects_non_archivable` (`test/test_indexed_archiver.c`) | ✓ | ✓ `IndexedArchiver.archive_up_to_index` / `IndexedBatchArchiver.archive_up_to_index` in `../mmapq-py/src/mmapq/archiver.py`; tests `test_queue_scoped_archiver_works`, `test_queue_scoped_batch_archiver_works` (`../mmapq-py/tests/test_queue.py`) |
+| archive_up_to_index (advances start_index; returns `MMAPQ_ENOTARCHIVABLE` on non-archivable) | ✓ `mmapq_indexed_archiver_archive_up_to_index` + `mmapq_indexed_batch_archiver_archive_up_to_index`; tests `test_archiver_archive_forward_updates_start_index`, `test_archive_up_to_index_rejects_non_archivable` (`test/test_indexed_archiver.c`) | ✓ | ✓ `IndexedArchiver.archive_up_to_index` / `IndexedBatchArchiver.archive_up_to_index` in `../mmapq-py/src/mmapq/archiver.py`; tests `test_queue_scoped_archiver_works`, `test_queue_scoped_batch_archiver_works` (`../mmapq-py/tests/test_queue.py`) |
 | archivable_files (which files may be deleted; per-lane bound min(start_offset, lowest live payload, commit intent); empty on non-archivable queues) | ✓ `mmapq_indexed_archiver_archivable_files` + batch twin; tests `test_c35_*`, `test_c54_refusal_*` | ✓ | ✓ `IndexedArchiver.archivable_files` / `IndexedBatchArchiver.archivable_files` in `../mmapq-py/src/mmapq/archiver.py`; tests `test_archiver_on_archivable_queue` (`../mmapq-py/tests/test_queue.py`), `../mmapq-py/tests/test_recovery.py` |
 | reclaim_files (mark → reclaim, with no deletion wait; re-list + unlink in one `archive.lock` SH hold; re-list inherits the live-payload + intent bound; no-op on non-archivable queues) | ✓ `mmapq_indexed_archiver_reclaim_files` + `mmapq_indexed_batch_archiver_reclaim_files`; tests `test_reclaim_*` (P1–P6), `test_batch_reclaim_*` (B1–B6), `test_c54_refusal_*` | ✓ `IndexedArchiver::reclaim_files` in `../mmapq-rs/src/archiver.rs` + `IndexedBatchArchiver::reclaim_files` in `../mmapq-rs/src/batch/batch_archiver.rs`; tests `single_positive`, `single_undo_protects`, `single_unlisted_path_untouched`, `single_nul_rejected`, `batch_positive`, `batch_undo_protects` in `../mmapq-rs/tests/reclaim.rs` | ✓ `IndexedArchiver.reclaim_files` / `IndexedBatchArchiver.reclaim_files` in `../mmapq-py/src/mmapq/archiver.py`; tests `test_single_positive`, `test_single_undo_protects`, `test_single_unlisted_path_untouched`, `test_single_type_error_for_non_str`, `test_single_value_error_for_nul`, `test_single_closed_archiver_raises`, `test_batch_positive`, `test_batch_undo_protects` in `../mmapq-py/tests/test_reclaim.py` |
 | print_summary | ✓ | ◐ single-message only (no batch C function) | — |
@@ -125,7 +126,7 @@ Regression: `../mmapq-py/tests/test_reader_borrowing.py`
 |---|---|
 | Java queue sharing | Not supported in 0.2.x: Java-written queues are refused at open (schema_version 1), both queue types — pinned by `test_doc01_schema1_refused_{ro,rw}{,_batch}` (`test_queue_meta.c`); planned at schema 2, under the same protocol contract |
 | Up to 256 concurrent appenders, lock-free atomic per-message commit | ✓ |
-| Errors | Rust maps C failures to `MmapError` variants. Python's general `check_rc` maps −1, −10 and −12 to `MmapqError` and −11 to `QueueNotReadyError`. Archive-open calls use a separate mapping. |
+| Errors | Rust maps C failures to `MmapError` variants. Python's general `check_rc` maps them to exception classes. Archive-open calls use a separate mapping. |
 | Factory functions return `int` (0 success, negative `MMAPQ_*` error code) with `**out` parameter instead of raw pointer | ✓ |
 | Corruption refused on open (`ECORRUPT`), never repaired; recreate from export | ✓ |
 | Validation survives release builds (`-DNDEBUG`); regression tests run under exact release flags | ✓ |
