@@ -17,6 +17,8 @@
 #      agree. The registries render these READMEs, so a released package must
 #      not link to a moving `main`. Links are rewritten only by
 #      scripts/pin_readme_links.sh (freeze: the tag; dev bump: main).
+#      A relative link is refused: crates.io points it at the newest commit,
+#      not at the release, and PyPI leaves it broken.
 #   4. The C build metadata carries the same version: CMake's
 #      `project(mmapq VERSION X.Y.Z)` (which becomes pkg-config's Version:
 #      in mmapq.pc) equals MMAPQ_VERSION_MAJOR.MINOR.PATCH, and both equal
@@ -82,6 +84,25 @@ check_readme_pins() {
         return 1
     fi
     for f in "$r/mmapq-rs/README.md" "$r/mmapq-py/README.md"; do
+        # Inline links and images, reference definitions, HTML attributes;
+        # outside code blocks. "#section" and "scheme:" targets are fine.
+        wrong=$(awk '
+            # A fence; not a line that starts with an inline ```code span```.
+            /^[> \t]*(```[^`]*|~~~.*)$/ { code = !code; next }
+            code { next }
+            {
+                line = $0; gsub(/```[^`]*```|``[^`]*``|`[^`]*`/, "", line); sub(/^([ \t]*>)+/, "", line)
+                while (match(line, /\]\([^)]*\)|^ ? ? ?\[[^]]+\]:[[:space:]]*[^[:space:]]+|([Hh][Rr][Ee][Ff]|[Ss][Rr][Cc])[ \t]*=[ \t]*["\047][^"\047]*["\047]/)) {
+                    t = substr(line, RSTART, RLENGTH); line = substr(line, RSTART + RLENGTH)
+                    sub(/^\]\([[:space:]]*<?|^ ? ? ?\[[^]]+\]:[[:space:]]*<?|^[A-Za-z]+[ \t]*=[ \t]*["\047]/, "", t); sub(/["\047)>[:space:]].*$/, "", t)
+                    if (t !~ /^(#|[A-Za-z][A-Za-z0-9+.-]*:)/) print NR ": " t
+                }
+            }' "$f")
+        if [ -n "$wrong" ]; then
+            echo "ERROR: $f: relative links; use https://github.com/algoteq-labs/<repo>/blob/$want/<path>:" >&2
+            printf '%s\n' "$wrong" | sed 's/^/  line /' >&2
+            bad=1
+        fi
         refs=$(grep -noE 'github\.com/algoteq-labs/(mmapq|mmapq-rs|mmapq-py)/(blob|tree)/[^/)#?<>[:space:]]+' "$f" || true)
         n=$(printf '%s' "$refs" | grep -c . || true)
         if [ "$n" -eq 0 ]; then
@@ -161,13 +182,22 @@ self_test() {
                                                                expect "missing README: refused" 1
     mk "$T/w" 0.2.2 0.2.2 0.2.2 v0.2.2 v0.2.2; rm "$T/w/mmapq-py/src/mmapq/_version.py"
                                                                expect "missing version file: refused" 1
+    local rel file="$T/w/mmapq-rs/README.md"
+    for rel in '[L](LICENSE)' '![logo](doc/logo.png "t")' '[L](<./LICENSE>)' '[n]: RELEASE-NOTES-0.2.0.md' '<a href="doc/x.md">x</a>' \
+               "<img src='doc/x.png'>" '<a HREF = "LICENSE">x</a>' '> [n]: LICENSE' '```a b``` and [L](LICENSE)'; do
+        mk "$T/w" 0.2.2 0.2.2 0.2.2 v0.2.2 v0.2.2; echo "$rel" >> "$file"
+                                                               expect "a relative link, $rel: refused" 1
+    done
+    mk "$T/w" 0.2.2 0.2.2 0.2.2 v0.2.2 v0.2.2
+    printf '[a](#top) [m](mailto:a@b.c) `[x](y)` ```[x](y)```\n> [n]: https://example.org/\n~~~\n[x](y)\n~~~\n```rust\nlet x = a[i](b);\n```\n' >> "$file"
+                                                               expect "anchors, other schemes and code: pass" 0
     # the rewrite script and the gate agree: pin a dev tree to main, then a
     # release tree to its tag, and both pass
     mk "$T/w" 0.2.2-dev 0.2.2.dev0 0.2.2-dev v0.2.1 v0.2.1
     bash "$(dirname "$0")/pin_readme_links.sh" --root "$T/w" main >/dev/null; expect "pin_readme_links.sh main on a dev tree: pass" 0
     mk "$T/w" 0.2.2 0.2.2 0.2.2 main main
     bash "$(dirname "$0")/pin_readme_links.sh" --root "$T/w" v0.2.2 >/dev/null; expect "pin_readme_links.sh v0.2.2 on a release tree: pass" 0
-    local target wrong suffix file="$T/w/mmapq-rs/README.md"
+    local target wrong suffix
     for target in main v0.2.2; do
         if [ "$target" = main ]; then
             mk "$T/w" 0.2.2-dev 0.2.2.dev0 0.2.2-dev main main
