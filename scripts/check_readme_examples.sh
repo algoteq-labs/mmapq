@@ -23,6 +23,7 @@ set -u
 #   (other)    → skipped
 
 FAIL=0
+OTHER=0      # failures that are not a block: a missing README, an unclosed block, a bad include path
 TOTAL=0
 PASS=0
 SKIP=0
@@ -159,7 +160,7 @@ check_include_paths() {
 
     if [ ! -f "$manifest" ]; then
         echo "  FAIL: include/PUBLIC_HEADERS not found ($manifest) — cannot verify installed header paths"
-        FAIL=$((FAIL + 1))
+        OTHER=$((OTHER + 1))
         return
     fi
 
@@ -173,7 +174,7 @@ check_include_paths() {
     while IFS= read -r h; do
         if ! grep -qxF "$h" "$manifest"; then
             echo "  FAIL: README references include/$h, which is not an installed (PUBLIC_HEADERS) header"
-            FAIL=$((FAIL + 1))
+            OTHER=$((OTHER + 1))
             bad=1
         fi
     done <<< "$refs"
@@ -186,7 +187,7 @@ check_readme() {
     local readme="$1"
     if [ ! -f "$readme" ]; then
         echo "FAIL: $readme not found"
-        FAIL=$((FAIL + 1))
+        OTHER=$((OTHER + 1))
         return
     fi
 
@@ -224,12 +225,19 @@ check_readme() {
     done < "$readme"
     if [ -n "$lang" ]; then
         echo "FAIL: unterminated $lang block $block in $readme" >&2
-        FAIL=$((FAIL + 1))
+        OTHER=$((OTHER + 1))
     fi
 
     # Verify every include/… path mentioned in the README resolves against the
     # installed header set (16e path-resolution gate).
     check_include_paths "$readme"
+}
+
+# No Rust block could be compiled: each one failed. Counting one failure for all
+# of them ended the run with "block count mismatch", which hid the reason.
+fail_all_rust_blocks() {
+    local f
+    for f in "$TMPDIR/rust_examples"/*.rs; do FAIL=$((FAIL + 1)); done
 }
 
 # --- Self-test ---
@@ -312,6 +320,27 @@ self_test() {
         echo "  self-test path-resolution arm: SKIP (no PUBLIC_HEADERS manifest)"
     fi
 
+    # A failure must end with its own reason, not with "block count mismatch".
+    # Two Rust blocks without cargo, a bad include path, an unclosed block.
+    local tools="$tmpdir/bin" t out
+    mkdir "$tools"
+    for t in bash awk basename cat cp date dirname env gcc grep head ls mkdir mktemp python3 rm sed sort tail; do
+        ln -s "$(command -v "$t")" "$tools/$t"
+    done
+    cat "$tmpdir/fake_readme.md" "$tmpdir/fake_readme.md" > "$tmpdir/two_rust.md"
+    echo 'See `include/no_such_header.h`.' > "$tmpdir/path.md"
+    printf '```rust\nfn main() {}\n' > "$tmpdir/open.md"
+    for t in "two_rust.md|cargo not found" "path.md|not an installed" "open.md|unterminated rust block"; do
+        out=$(PATH="$tools" env -u MMAPQ_SKIP_RUST_GATE bash "$0" "$tmpdir/${t%%|*}" 2>&1) && out="passed: $out"
+        if echo "$out" | grep -q "${t#*|}" && echo "$out" | grep -q 'the reasons are above' && ! echo "$out" | grep -q 'mismatch\|^passed'; then
+            echo "  self-test reason arm (${t%%|*}): OK"
+        else
+            echo "  self-test reason arm (${t%%|*}): FAIL"
+            echo "$out" | tail -4
+            fail=1
+        fi
+    done
+
     # Rust arm opt-out: without cargo, MMAPQ_SKIP_RUST_GATE=1 must SKIP, not FAIL.
     if command -v cargo >/dev/null 2>&1; then
         echo "  self-test Rust opt-out arm: SKIP (cargo present, cannot simulate absence)"
@@ -362,7 +391,7 @@ if [ -d "$TMPDIR/rust_examples" ] && [ "$(ls -A "$TMPDIR/rust_examples" 2>/dev/n
         else
             echo "  FAIL: cargo not found — cannot compile Rust blocks"
             echo "        Set MMAPQ_SKIP_RUST_GATE=1 to skip (coverage incomplete)"
-            FAIL=$((FAIL + 1))
+            fail_all_rust_blocks
         fi
     else
         # Find the mmapq-rs directory by checking common locations
@@ -433,7 +462,7 @@ EOF
             fi
         else
             echo "  FAIL: mmapq-rs crate not found — cannot compile Rust blocks"
-            FAIL=$((FAIL + 1))
+            fail_all_rust_blocks
         fi
     fi
 fi
@@ -448,10 +477,10 @@ if [ "$((PASS + FAIL + SKIP + GATE_SKIP))" -ne "$TOTAL" ]; then
     echo "FAIL: block count mismatch" >&2
     exit 1
 fi
-if [ "$FAIL" -eq 0 ]; then
+if [ "$FAIL" -eq 0 ] && [ "$OTHER" -eq 0 ]; then
     echo "PASS: all compilable blocks passed"
     exit 0
 else
-    echo "FAIL: $FAIL block(s) failed"
+    echo "FAIL: $FAIL block(s) failed, $OTHER other failure(s); the reasons are above"
     exit 1
 fi
