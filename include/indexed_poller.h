@@ -2,6 +2,7 @@
 #define MMAPQ_INDEXED_POLLER_H
 
 #include <stdint.h>
+#include "mmap_platform.h"
 #include "poller.h"
 #include "runtime.h"
 
@@ -114,48 +115,63 @@ MmapqPollResult mmapq_indexed_poller_poll(
 
 /* ── Cursor positioning ──────────────────────────────────────────────────── */
 
-/**
- * mmapq_indexed_poller_move_to_index — move cursor to a specific index.
+/*
+ * The four moves return 1 if the cursor stands at the position asked for, else
+ * 0 with the cursor where it was. After a 0, mmapq_indexed_poller_last_error() says why:
  *
- * Returns 1 if successful:
- *   - index >= startIndex, AND
- *   - index <= lastIndex + 1 (one past end is valid — will wait for message)
- * Returns 0 if index is archived (< startIndex), too far ahead, or outside
- * [0, 2^56 - 1] (indices beyond 2^56 - 1 would alias already-written slots),
- * or if p is NULL.
+ *   0      there is no such position;
+ *   other  the MMAPQ_* code of a read that failed: a timeout, a file that
+ *          cannot be read, a queue of the wrong type. Do not poll as if the
+ *          cursor had moved. The same call can be repeated, after a timeout at
+ *          once, otherwise after the cause is fixed (MMAPQ_ESCHEMA and
+ *          MMAPQ_ECORRUPT are final).
  *
- * A mapping timeout does not abort and is not reported: these header reads
- * have no error channel and treat a slot they cannot map as unwritten. So
- * move_to_index returns 0 (except for index == start_index, which needs no
- * read), and move_to_end / move_to_last can stop short of the true end.
+ * A queue that does not exist yet is empty: its start, its end and index 0 are
+ * the same position, and moving there succeeds. The position holds: if messages
+ * were written and archived before the queue is first opened here, the next
+ * poll returns MMAPQ_POLL_ARCHIVED. So it does on an archivable queue that was
+ * created with a start index above 0, such as a copy of an archived one. On a
+ * queue created without archiving, the poller starts at its start index
+ * instead. That is the first message the queue ever held; if the queue is a copy
+ * of a part of another one, nothing reports what the copy left out.
+ *
+ * A poller that has not moved starts at the start index, which it reads when
+ * it first opens the queue. A NULL p returns 0.
  */
+
+/**
+ * mmapq_indexed_poller_move_to_index — move the cursor to index.
+ *
+ * Valid from the start index to one past the last committed entry, where the
+ * poller waits for the next one. An index that is archived, further ahead, or
+ * outside [0, 2^56 - 1] is no such position. An entry that cannot be read is
+ * still a valid position if the one before it is committed: the next poll
+ * reports the error.
+ */
+MMAPQ_CHECK_RESULT
 int mmapq_indexed_poller_move_to_index(MmapqIndexedPoller *p, int64_t index);
 
 /**
- * mmapq_indexed_poller_move_to_end — move cursor to one past the last committed entry.
+ * mmapq_indexed_poller_move_to_end — move the cursor to one past the last
+ * committed entry, so that poll() delivers only what is committed later.
  *
- * After this call, poll() will return MMAPQ_POLL_END_OF_STREAM until a new
- * message is appended. A cursor that is already there stays: the call never
- * moves it back.
- *
- * Returns 1; 0 if p is NULL. A mapping timeout does not abort:
- * see move_to_index.
+ * Never moves the cursor back.
  */
+MMAPQ_CHECK_RESULT
 int mmapq_indexed_poller_move_to_end(MmapqIndexedPoller *p);
 
 /**
- * mmapq_indexed_poller_move_to_last — move cursor to the last committed entry.
- *
- * Returns 1 if a committed entry exists, 0 if the queue is empty or p is
- * NULL. A mapping timeout does not abort: see move_to_index.
+ * mmapq_indexed_poller_move_to_last — move the cursor to the
+ * last committed entry. An empty queue has no such position.
  */
+MMAPQ_CHECK_RESULT
 int mmapq_indexed_poller_move_to_last(MmapqIndexedPoller *p);
 
 /**
- * mmapq_indexed_poller_move_to_start — move cursor to the earliest valid entry.
- *
- * Returns 1; 0 if p is NULL.
+ * mmapq_indexed_poller_move_to_start — move the cursor to the start index, the
+ * first entry that is not archived.
  */
+MMAPQ_CHECK_RESULT
 int mmapq_indexed_poller_move_to_start(MmapqIndexedPoller *p);
 
 /* ── Metadata ─────────────────────────────────────────────────────────────── */
@@ -175,6 +191,9 @@ int64_t mmapq_indexed_poller_current_index(const MmapqIndexedPoller *p);
 
 /**
  * mmapq_indexed_poller_start_index — lowest readable index (fixed at creation for non-archivable queues — may be non-zero, e.g. a PRESERVE-mode transfer destination).
+ *
+ * Returns -1 if the queue cannot be read: last_error says why. A queue that
+ * does not exist yet has start index 0.
  */
 int64_t mmapq_indexed_poller_start_index(MmapqIndexedPoller *p);
 
@@ -182,18 +201,19 @@ int64_t mmapq_indexed_poller_start_index(MmapqIndexedPoller *p);
  * mmapq_indexed_poller_exists — returns 1 if a committed entry exists at index.
  *
  * index outside [0, 2^56 - 1] returns 0 (such indices would alias
- * already-written slots).
+ * already-written slots). A 0 with last_error set means that the entry could
+ * not be read.
  */
 int mmapq_indexed_poller_exists(MmapqIndexedPoller *p, int64_t index);
 
 /* ── Error accessor ────────────────────────────────────────────────────────── */
 
 /**
- * mmapq_indexed_poller_last_error — MMAPQ_* code from the most recent MMAPQ_POLL_ERROR.
+ * mmapq_indexed_poller_last_error — why the last call failed: an MMAPQ_* code,
+ * or 0 if it did not fail.
  *
- * Returns 0 if the last poll did not return MMAPQ_POLL_ERROR. The value is cleared
- * to 0 at the start of each poll() call, so it always describes the most
- * recent call. Meaningful only immediately after a poll that returned MMAPQ_POLL_ERROR.
+ * poll(), the moves, start_index() and exists() clear it first, so it belongs
+ * to the last of these calls only. Read it before the next one.
  */
 int mmapq_indexed_poller_last_error(const MmapqIndexedPoller *p);
 

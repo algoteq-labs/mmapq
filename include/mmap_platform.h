@@ -42,6 +42,16 @@
 #define MMAPQ_ENOTARCHIVABLE (-14)  /* the queue was created without archiving */
 #define MMAPQ_EOVERTAKEN (-15)  /* commit too late: archiving has passed the message — append it again */
 
+/*
+ * MMAPQ_CHECK_RESULT — the compiler warns when the caller ignores the result.
+ * For calls after which going on regardless reads the wrong messages.
+ */
+#if defined(__GNUC__) || defined(__clang__)
+#define MMAPQ_CHECK_RESULT __attribute__((warn_unused_result))
+#else
+#define MMAPQ_CHECK_RESULT
+#endif
+
 /* ── Error string ──────────────────────────────────────────────────────────── */
 
 /**

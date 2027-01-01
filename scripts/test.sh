@@ -53,6 +53,7 @@ TESTS=(
     test_start_index_reopen
     test_hdr_recreate_pins
     test_move_status
+    test_position_errors
     test_c40_boundary_rejoin
 )
 

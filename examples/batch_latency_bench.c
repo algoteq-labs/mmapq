@@ -179,7 +179,9 @@ int main(int argc, char *argv[])
     }
 
     printf("Warming up...\n");
-    mmapqi_batch_queue_latency_probe_move_to_end(probe);
+    if (!mmapqi_batch_queue_latency_probe_move_to_end(probe)) {
+        fprintf(stderr, "cannot find the end of the response queue\n"); return 1;
+    }
     for (int i = 0; i < warmup; i++)
         mmapqi_batch_queue_latency_probe_execute(probe);
 

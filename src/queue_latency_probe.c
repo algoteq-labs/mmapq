@@ -143,9 +143,9 @@ int64_t mmapqi_queue_latency_probe_validation_errors(QueueLatencyProbe *p)
     return (int64_t)atomic_load_explicit(&p->validation_errors, memory_order_relaxed);
 }
 
-void mmapqi_queue_latency_probe_move_to_end(QueueLatencyProbe *p)
+int mmapqi_queue_latency_probe_move_to_end(QueueLatencyProbe *p)
 {
-    mmapq_indexed_poller_move_to_end(p->response_poller);
+    return mmapq_indexed_poller_move_to_end(p->response_poller);
 }
 
 uint64_t mmapqi_queue_latency_probe_execute(QueueLatencyProbe *p)

@@ -569,7 +569,8 @@ int64_t mmapq_indexed_batch_archiver_start_index(MmapqIndexedBatchArchiver *a)
 {
     if (a == NULL) return 0;
     QueueMeta *m = ro_init(a);
-    if (m == NULL) return 0;
+    if (m == NULL)
+        return mmapqi_open_error(a->meta_init_rc) != 0 ? -1 : QUEUE_META_INITIAL_START_INDEX;
     return queue_meta_start_index(m);
 }
 

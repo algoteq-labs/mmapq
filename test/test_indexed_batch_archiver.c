@@ -162,7 +162,7 @@ void test_batch_archiver_poller_returns_archived_below_start(void)
     TEST_ASSERT_EQUAL_INT(MMAPQ_POLL_ADVANCED, r);
 
     /* Reset to 0 */
-    mmapq_indexed_batch_poller_move_to_index(p, 0);
+    TEST_ASSERT_EQUAL_INT(1, mmapq_indexed_batch_poller_move_to_index(p, 0));
 
     /* Archive batches 0..2 */
     MmapqIndexedBatchArchiver *arch = NULL;

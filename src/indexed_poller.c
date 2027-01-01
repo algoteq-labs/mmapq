@@ -38,7 +38,8 @@ struct MmapqIndexedPoller {
     int closed;
     int meta_init_failed;
     int init_result;
-    int last_error;       /* MMAPQ_* code from last MMAPQ_POLL_ERROR, 0 otherwise */
+    int last_error;       /* MMAPQ_* code of the last failed call, 0 otherwise */
+    int placed_before_open; /* a move succeeded before the queue existed */
 };
 
 /* ── Start index supplier ────────────────────────────────────────────────── */
@@ -82,8 +83,12 @@ static int poller_init(MmapqIndexedPoller *p)
 
     p->header_acc = queue_region_accessor_header(p->ro_acc);
 
-    /* Start cursor at queue's start_index */
-    p->current_index = queue_meta_start_index(p->queue_meta);
+    /* Start at the queue's start index. A move that succeeded before the queue
+     * existed stays at 0 if entries were archived since, so that the next poll
+     * reports MMAPQ_POLL_ARCHIVED instead of skipping them. The start index of
+     * a queue that is not archivable never moves: it holds its first entry. */
+    if (!(p->placed_before_open && p->queue_meta->archivable))
+        p->current_index = queue_meta_start_index(p->queue_meta);
 
     return 1;
 }
@@ -264,74 +269,107 @@ MmapqPollResult mmapq_indexed_poller_poll(
 
 /* ── Cursor positioning ──────────────────────────────────────────────────── */
 
+/* The error of a failed poller_init: 0 for a queue that does not exist yet. */
+static int open_failed(const MmapqIndexedPoller *p)
+{
+    return mmapqi_open_error(p->init_result);
+}
+
+/* A move on a queue that does not exist yet: it is empty, so its start and its
+ * end are index 0. poller_init keeps the position when the queue appears. */
+static int place_before_open(MmapqIndexedPoller *p)
+{
+    p->current_index = 0;
+    p->placed_before_open = 1;
+    return 1;
+}
+
 int mmapq_indexed_poller_move_to_index(MmapqIndexedPoller *p, int64_t index)
 {
-    if (p == NULL)   return 0;
-    if (p->closed)   return 0;
+    if (p == NULL) return 0;
+    p->last_error = 0;
+    if (p->closed) { p->last_error = MMAPQ_ECLOSED; return 0; }
     if (!header_index_in_range(index)) return 0;
 
     if (!poller_init(p)) {
-        if (index == 0) { p->current_index = 0; return 1; }
-        return 0;
+        p->last_error = open_failed(p);
+        if (p->last_error != 0 || index != 0) return 0;
+        return place_before_open(p);
     }
 
-    int64_t start = queue_meta_start_index(p->queue_meta);
-    if (index < start) return 0;  /* archived */
+    if (index < queue_meta_start_index(p->queue_meta)) return 0;  /* archived */
 
-    /* Valid if: entry exists at index, OR previous entry exists (one past end), OR is start */
-    if (index == start ||
-        header_found(p->header_acc, &p->header_buf, index, p->queue_name) ||
-        (index > 0 && header_found(p->header_acc, &p->header_buf, index - 1, p->queue_name))) {
+    /* Valid at the start index, and at or one past a committed entry. There are
+     * no gaps, so the entry before decides: err holds the result of that read,
+     * which comes last. If index itself cannot be read, the next poll says so. */
+    int err = 0;
+    if (index == queue_meta_start_index(p->queue_meta) ||
+        mmapqi_header_exists_checked(p->header_acc, &p->header_buf, index, &err) ||
+        (index > 0 &&
+         mmapqi_header_exists_checked(p->header_acc, &p->header_buf, index - 1, &err))) {
         p->current_index = index;
         return 1;
     }
+    /* An archiver may have moved the start index meanwhile, and its files may be
+     * gone: at index, the position is valid; past it, index is archived. */
+    int64_t start = queue_meta_start_index(p->queue_meta);
+    if (index == start) {
+        p->current_index = index;
+        return 1;
+    }
+    if (index > start) p->last_error = err;
     return 0;
 }
 
 int mmapq_indexed_poller_move_to_end(MmapqIndexedPoller *p)
 {
-    if (p == NULL)  return 0;
-    if (p->closed)  return 0;
+    if (p == NULL) return 0;
+    p->last_error = 0;
+    if (p->closed) { p->last_error = MMAPQ_ECLOSED; return 0; }
 
-    if (!poller_init(p)) return 1;
+    if (!poller_init(p)) {
+        p->last_error = open_failed(p);
+        return p->last_error != 0 ? 0 : place_before_open(p);
+    }
 
-    int64_t from = p->current_index > queue_meta_start_index(p->queue_meta)
-        ? p->current_index
-        : queue_meta_start_index(p->queue_meta);
+    int64_t start = queue_meta_start_index(p->queue_meta);
+    int64_t from  = p->current_index > start ? p->current_index : start;
 
-    int64_t last = mmapqi_header_search_last_index(
+    int err = 0;
+    int64_t last = mmapqi_header_search_last_index_checked(
         from, poller_start_index_fn, p,
-        p->header_acc, &p->header_buf, p->queue_name);
+        p->header_acc, &p->header_buf, p->queue_name, &err);
+    if (err != 0) { p->last_error = err; return 0; }
 
     if (last != HEADER_NULL_INDEX) {
         p->current_index = last + 1;
         return 1;
     }
 
-    /* No entry at from: the queue is empty, the cursor is already at the end,
-     * or the read timed out. Never step back: every entry below the cursor was
-     * committed, so the end is not before it. */
-    int64_t start = queue_meta_start_index(p->queue_meta);
+    /* No entry at from: the queue is empty, or the cursor is already at the
+     * end. Never step back: every entry below the cursor was committed, so
+     * the end is not before it. */
+    start = queue_meta_start_index(p->queue_meta);
     p->current_index = from > start ? from : start;
     return 1;
 }
 
 int mmapq_indexed_poller_move_to_last(MmapqIndexedPoller *p)
 {
-    if (p == NULL)  return 0;
-    if (p->closed)  return 0;
+    if (p == NULL) return 0;
+    p->last_error = 0;
+    if (p->closed) { p->last_error = MMAPQ_ECLOSED; return 0; }
 
-    if (!poller_init(p)) return 0;
+    if (!poller_init(p)) { p->last_error = open_failed(p); return 0; }
 
-    int64_t from = p->current_index > 0 ? p->current_index - 1 : 0;
-    from = from > queue_meta_start_index(p->queue_meta)
-        ? from
-        : queue_meta_start_index(p->queue_meta);
+    int64_t start = queue_meta_start_index(p->queue_meta);
+    int64_t from  = p->current_index - 1 > start ? p->current_index - 1 : start;
 
-    int64_t last = mmapqi_header_search_last_index(
+    int err = 0;
+    int64_t last = mmapqi_header_search_last_index_checked(
         from, poller_start_index_fn, p,
-        p->header_acc, &p->header_buf, p->queue_name);
-
+        p->header_acc, &p->header_buf, p->queue_name, &err);
+    if (err != 0) { p->last_error = err; return 0; }
     if (last == HEADER_NULL_INDEX) return 0;
 
     p->current_index = last;
@@ -340,10 +378,16 @@ int mmapq_indexed_poller_move_to_last(MmapqIndexedPoller *p)
 
 int mmapq_indexed_poller_move_to_start(MmapqIndexedPoller *p)
 {
-    if (p == NULL)  return 0;
-    if (p->closed)  return 0;
+    if (p == NULL) return 0;
+    p->last_error = 0;
+    if (p->closed) { p->last_error = MMAPQ_ECLOSED; return 0; }
 
-    p->current_index = mmapq_indexed_poller_start_index(p);
+    if (!poller_init(p)) {
+        p->last_error = open_failed(p);
+        return p->last_error != 0 ? 0 : place_before_open(p);
+    }
+
+    p->current_index = queue_meta_start_index(p->queue_meta);
     return 1;
 }
 
@@ -358,17 +402,27 @@ int64_t mmapq_indexed_poller_current_index(const MmapqIndexedPoller *p)
 int64_t mmapq_indexed_poller_start_index(MmapqIndexedPoller *p)
 {
     if (p == NULL) return 0;
-    if (!poller_init(p)) return QUEUE_META_INITIAL_START_INDEX;
+    p->last_error = 0;
+    if (!poller_init(p)) {
+        p->last_error = open_failed(p);
+        return p->last_error != 0 ? -1 : QUEUE_META_INITIAL_START_INDEX;
+    }
     return queue_meta_start_index(p->queue_meta);
 }
 
 int mmapq_indexed_poller_exists(MmapqIndexedPoller *p, int64_t index)
 {
     if (p == NULL) return 0;
+    p->last_error = 0;
     if (!header_index_in_range(index)) return 0;
-    if (!poller_init(p)) return 0;
+    if (!poller_init(p)) { p->last_error = open_failed(p); return 0; }
     if (index < queue_meta_start_index(p->queue_meta)) return 0;
-    return header_found(p->header_acc, &p->header_buf, index, p->queue_name);
+
+    int err = 0;
+    if (mmapqi_header_exists_checked(p->header_acc, &p->header_buf, index, &err)) return 1;
+    /* An archiver that passed the index meanwhile may have taken the file away. */
+    if (err != 0 && index >= queue_meta_start_index(p->queue_meta)) p->last_error = err;
+    return 0;
 }
 
 /* ── Error accessor ────────────────────────────────────────────────────────── */

@@ -122,10 +122,16 @@ void mmapqi_indexed_batch_reader_set_regions_ahead(MmapqIndexedBatchReader *r, i
     r->regions_to_map_ahead = regions_to_map_ahead;
 }
 
-static void reader_fill_context(MmapqIndexedBatchReader *r, int64_t index, MmapqBatchReadingContext *ctx)
+/* Both places an error is kept in: the reader and its iterator. */
+static void clear_error(MmapqIndexedBatchReader *r)
 {
     r->last_error = 0;
     r->batch_iterator.last_error = 0;
+}
+
+static void reader_fill_context(MmapqIndexedBatchReader *r, int64_t index, MmapqBatchReadingContext *ctx)
+{
+    clear_error(r);
     ctx->index         = index;
     ctx->batch_offset  = -1;
     ctx->message_count = 0;
@@ -265,7 +271,7 @@ MmapqBatchReadingContext *mmapq_indexed_batch_reader_read_last(
         ctx->batch_offset  = -1;
         ctx->message_count = 0;
         ctx->iterator      = NULL;
-        ctx->status = r->last_error != 0 && r->last_error != MMAPQ_ENOENT && r->last_error != MMAPQ_ENOTREADY
+        ctx->status = r->last_error != 0
             ? MMAPQ_BATCH_ENTRY_ERROR : MMAPQ_BATCH_ENTRY_END_OF_STREAM;
         return ctx;
     }
@@ -277,10 +283,10 @@ MmapqBatchReadingContext *mmapq_indexed_batch_reader_read_last(
 int64_t mmapq_indexed_batch_reader_last_index(MmapqIndexedBatchReader *r)
 {
     if (r == NULL)  return HEADER_NULL_INDEX;
-    r->last_error = 0;
+    clear_error(r);
     if (r->closed) { r->last_error = MMAPQ_ECLOSED; return HEADER_NULL_INDEX; }
 
-    if (!reader_init(r)) { r->last_error = r->init_result; return HEADER_NULL_INDEX; }
+    if (!reader_init(r)) { r->last_error = mmapqi_open_error(r->init_result); return HEADER_NULL_INDEX; }
 
     int64_t from = r->cached_last_index == HEADER_NULL_INDEX
         ? queue_meta_start_index(r->queue_meta)
@@ -301,16 +307,24 @@ int64_t mmapq_indexed_batch_reader_last_index(MmapqIndexedBatchReader *r)
 int64_t mmapq_indexed_batch_reader_start_index(MmapqIndexedBatchReader *r)
 {
     if (r == NULL) return QUEUE_META_INITIAL_START_INDEX;
-    if (!reader_init(r)) return QUEUE_META_INITIAL_START_INDEX;
+    clear_error(r);
+    if (!reader_init(r)) {
+        r->last_error = mmapqi_open_error(r->init_result);
+        return r->last_error != 0 ? -1 : QUEUE_META_INITIAL_START_INDEX;
+    }
     return queue_meta_start_index(r->queue_meta);
 }
 
 MmapqBatchEntryStatus mmapq_indexed_batch_reader_entry_status(MmapqIndexedBatchReader *r, int64_t index)
 {
     if (r == NULL)  return MMAPQ_BATCH_ENTRY_ERROR;
-    if (r->closed)  return MMAPQ_BATCH_ENTRY_ERROR;
+    clear_error(r);
+    if (r->closed)  { r->last_error = MMAPQ_ECLOSED; return MMAPQ_BATCH_ENTRY_ERROR; }
 
-    if (!reader_init(r)) return (r->init_result == MMAPQ_ENOENT || r->init_result == MMAPQ_ENOTREADY) ? MMAPQ_BATCH_ENTRY_END_OF_STREAM : MMAPQ_BATCH_ENTRY_ERROR;
+    if (!reader_init(r)) {
+        r->last_error = mmapqi_open_error(r->init_result);
+        return r->last_error != 0 ? MMAPQ_BATCH_ENTRY_ERROR : MMAPQ_BATCH_ENTRY_END_OF_STREAM;
+    }
     /* Only the upper bound is rejected; a negative index keeps the legacy
      * fall-through to ARCHIVED below. Above MMAPQI_MAX_INDEX the header
      * position would alias an already-written slot. */

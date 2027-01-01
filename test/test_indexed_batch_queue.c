@@ -3282,7 +3282,8 @@ void test_batch_poller_move_to_end_never_moves_back(void)
     mmapq_test_hook_header_wrap_inject(WRAP_MAP_TIMED_OUT);
     int moved = mmapq_indexed_batch_poller_move_to_end(p);
     mmapq_test_hook_header_wrap_inject(0);
-    TEST_ASSERT_EQUAL_INT(1, moved);
+    TEST_ASSERT_EQUAL_INT(0, moved);
+    TEST_ASSERT_EQUAL_INT(MMAPQ_ETIMEDOUT, mmapq_indexed_batch_poller_last_error(p));
     TEST_ASSERT_EQUAL_INT64(3, mmapq_indexed_batch_poller_current_batch_index(p));
     TEST_ASSERT_EQUAL_INT(1, mmapq_indexed_batch_poller_move_to_end(p));
     TEST_ASSERT_EQUAL_INT64(6, mmapq_indexed_batch_poller_current_batch_index(p));

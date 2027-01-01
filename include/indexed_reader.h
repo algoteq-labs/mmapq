@@ -163,6 +163,9 @@ int64_t mmapq_indexed_reader_last_index(MmapqIndexedReader *r);
 
 /**
  * mmapq_indexed_reader_start_index — lowest readable index (fixed at creation for non-archivable queues — may be non-zero, e.g. a PRESERVE-mode transfer destination).
+ *
+ * Returns -1 if the queue cannot be read: last_error says why. A queue that
+ * does not exist yet has start index 0.
  */
 int64_t mmapq_indexed_reader_start_index(MmapqIndexedReader *r);
 
@@ -193,10 +196,14 @@ static inline int mmapq_indexed_reader_has_entry(MmapqIndexedReader *r, int64_t 
 /* ── Error accessor ────────────────────────────────────────────────────────── */
 
 /**
- * mmapq_indexed_reader_last_error — error from the most recent read or last_index.
+ * mmapq_indexed_reader_last_error — why the last call failed: an MMAPQ_* code,
+ * or 0 if it did not fail.
  *
- * Zero means no error. Reads and last_index clear this value on entry;
- * inspect it immediately after MMAPQ_ENTRY_ERROR or a last_index failure.
+ * The reads, last_index(), start_index(), entry_status() and has_entry() clear
+ * it first, so it belongs to the last of these calls only. Read it before the
+ * next one: after MMAPQ_ENTRY_ERROR, a -1 from last_index() or start_index(),
+ * or a 0 from has_entry(). A queue that does not exist yet is empty, not an
+ * error.
  */
 int mmapq_indexed_reader_last_error(const MmapqIndexedReader *r);
 

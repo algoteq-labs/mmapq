@@ -199,7 +199,10 @@ int main(int argc, char *argv[])
         memset(results, 0, sizeof(uint64_t) * (size_t)iterations);
     }
 
-    mmapqi_queue_latency_probe_move_to_end(probe); /* Skip any stale messages */
+    if (!mmapqi_queue_latency_probe_move_to_end(probe)) { /* skip any stale messages */
+        fprintf(stderr, "cannot find the end of the response queue\n");
+        return 1;
+    }
     for (int i = 0; i < warmup; i++) {
         mmapqi_queue_latency_probe_execute(probe);
     }

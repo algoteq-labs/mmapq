@@ -10,10 +10,10 @@
  *     (The closed check that came with them cannot be pinned, nor can it
  *     protect anything: close frees the handle. The bindings refuse a
  *     closed handle themselves.)
- * (2) A mapping timeout inside a move does not abort (the header said it
- *     did, MMAP_ASSERT): the header read treats the slot as unwritten, so
- *     move_to_index returns 0 and leaves the cursor alone. Hook builds only
- *     (header_wrap_inject); both lanes.
+ * (2) A mapping timeout inside a move does not abort: move_to_index returns 0
+ *     with last_error MMAPQ_ETIMEDOUT and leaves the cursor alone. Hook builds
+ *     only (header_wrap_inject); both lanes. test_position_errors.c has the
+ *     other errors and the other moves.
  */
 #include "mmapq.h"
 #include "internal/region_accessor.h"
@@ -97,6 +97,7 @@ static void test_single_move_to_index_timeout_returns_0(void)
 
     mmapq_test_hook_header_wrap_inject(WRAP_MAP_TIMED_OUT);
     TEST_ASSERT_EQUAL_INT(0, mmapq_indexed_poller_move_to_index(p, 5));   /* no abort */
+    TEST_ASSERT_EQUAL_INT(MMAPQ_ETIMEDOUT, mmapq_indexed_poller_last_error(p));
     mmapq_test_hook_header_wrap_inject(0);
     TEST_ASSERT_EQUAL_INT64(2, mmapq_indexed_poller_current_index(p));    /* cursor kept */
     TEST_ASSERT_EQUAL_INT(1, mmapq_indexed_poller_move_to_index(p, 5));
@@ -122,6 +123,7 @@ static void test_batch_move_to_index_timeout_returns_0(void)
 
     mmapq_test_hook_header_wrap_inject(WRAP_MAP_TIMED_OUT);
     TEST_ASSERT_EQUAL_INT(0, mmapq_indexed_batch_poller_move_to_index(p, 5));
+    TEST_ASSERT_EQUAL_INT(MMAPQ_ETIMEDOUT, mmapq_indexed_batch_poller_last_error(p));
     mmapq_test_hook_header_wrap_inject(0);
     TEST_ASSERT_EQUAL_INT64(2, mmapq_indexed_batch_poller_current_batch_index(p));
     TEST_ASSERT_EQUAL_INT(1, mmapq_indexed_batch_poller_move_to_index(p, 5));

@@ -30,8 +30,9 @@ int mmapqi_header_wrap_inject_peek(void)
 
 /* ── POLL-ARCH-01 pre-read seam — see internal/test_hooks.h ────────────────
  * Fires at the six pre-read start_index checks (pollers, readers'
- * reader_fill_context, readers' entry_status), after the check passes and
- * before the header read, so a pin can reproduce the archive race
+ * reader_fill_context, readers' entry_status) and in
+ * mmapqi_header_exists_checked (moves, exists, last-index searches), after the
+ * check passes and before the header read, so a pin can reproduce the archive race
  * (advance start_index + unlink the entry's files) inside the exact
  * window. */
 static void (*pre_read_seam_hook)(int64_t);
@@ -123,13 +124,22 @@ int mmapqi_header_read_checked(
     return rc == MMAPQI_HEADER_FILE_MISSING ? 0 : rc;
 }
 
+int mmapqi_header_exists_checked(
+    RegionAccessor *header_accessor, Buffer *buf, int64_t index, int *error)
+{
+#ifdef MMAPQ_TEST_HOOKS
+    mmapqi_hook_pre_read_seam(index);
+#endif
+    uint64_t header;
+    *error = mmapqi_header_read_checked(header_accessor, buf, index, &header);
+    return header != HEADER_NULL;
+}
+
 static int header_found_checked(
     RegionAccessor *accessor, Buffer *buffer, int64_t index, const char *name, int *error)
 {
     if (error == NULL) return header_found(accessor, buffer, index, name);
-    uint64_t header;
-    *error = mmapqi_header_read_checked(accessor, buffer, index, &header);
-    return header != HEADER_NULL;
+    return mmapqi_header_exists_checked(accessor, buffer, index, error);
 }
 
 /* ── mmapqi_header_search_last_index ────────────────────────────────────────────── */

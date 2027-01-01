@@ -241,8 +241,9 @@ void mmapq_test_hook_set_runtime_unregister_waiting(void (*fn)(void));
 /* POLL-ARCH-01 archive-race pins. The seam setter installs a
  * process-global callback (NULL disarms); the fire entry is invoked from
  * the six pre-read start_index checks (single/batch poller, single/batch
- * reader_fill_context, single/batch entry_status) with the index about to
- * be read, after the check has passed and before the header read. */
+ * reader_fill_context, single/batch entry_status), and from
+ * mmapqi_header_exists_checked (moves, exists, last-index searches), with the
+ * index about to be read, after the check has passed and before the header read. */
 void mmapq_test_hook_set_pre_read_seam(void (*fn)(int64_t index));
 void mmapqi_hook_pre_read_seam(int64_t index);
 #define PRE_READ_SEAM_HOOK(index) mmapqi_hook_pre_read_seam((index))

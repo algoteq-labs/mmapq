@@ -117,9 +117,9 @@ int mmapqi_batch_queue_latency_probe_create(
     return 0;
 }
 
-void mmapqi_batch_queue_latency_probe_move_to_end(BatchQueueLatencyProbe *p)
+int mmapqi_batch_queue_latency_probe_move_to_end(BatchQueueLatencyProbe *p)
 {
-    mmapq_indexed_batch_poller_move_to_end(p->response_poller);
+    return mmapq_indexed_batch_poller_move_to_end(p->response_poller);
 }
 
 uint64_t mmapqi_batch_queue_latency_probe_execute(BatchQueueLatencyProbe *p)

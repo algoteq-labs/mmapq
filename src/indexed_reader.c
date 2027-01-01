@@ -275,8 +275,7 @@ MmapqReadingContext *mmapq_indexed_reader_read_last(
         ctx->index   = HEADER_NULL_INDEX;
         ctx->data    = NULL;
         ctx->length  = 0;
-        ctx->status = r->last_error != 0 && r->last_error != MMAPQ_ENOENT && r->last_error != MMAPQ_ENOTREADY
-            ? MMAPQ_ENTRY_ERROR : MMAPQ_ENTRY_END_OF_STREAM;
+        ctx->status = r->last_error != 0 ? MMAPQ_ENTRY_ERROR : MMAPQ_ENTRY_END_OF_STREAM;
         return ctx;
     }
 
@@ -292,7 +291,7 @@ int64_t mmapq_indexed_reader_last_index(MmapqIndexedReader *r)
     r->last_error = 0;
     if (r->closed) { r->last_error = MMAPQ_ECLOSED; return HEADER_NULL_INDEX; }
 
-    if (!reader_init(r)) { r->last_error = r->init_result; return HEADER_NULL_INDEX; }
+    if (!reader_init(r)) { r->last_error = mmapqi_open_error(r->init_result); return HEADER_NULL_INDEX; }
 
     /* Use cached_last_index as starting point — search grows monotonically */
     int64_t from = r->cached_last_index == HEADER_NULL_INDEX
@@ -314,16 +313,24 @@ int64_t mmapq_indexed_reader_last_index(MmapqIndexedReader *r)
 int64_t mmapq_indexed_reader_start_index(MmapqIndexedReader *r)
 {
     if (r == NULL) return 0;
-    if (!reader_init(r)) return QUEUE_META_INITIAL_START_INDEX;
+    r->last_error = 0;
+    if (!reader_init(r)) {
+        r->last_error = mmapqi_open_error(r->init_result);
+        return r->last_error != 0 ? -1 : QUEUE_META_INITIAL_START_INDEX;
+    }
     return queue_meta_start_index(r->queue_meta);
 }
 
 MmapqEntryStatus mmapq_indexed_reader_entry_status(MmapqIndexedReader *r, int64_t index)
 {
     if (r == NULL)  return MMAPQ_ENTRY_ERROR;
-    if (r->closed)  return MMAPQ_ENTRY_ERROR;
+    r->last_error = 0;
+    if (r->closed)  { r->last_error = MMAPQ_ECLOSED; return MMAPQ_ENTRY_ERROR; }
 
-    if (!reader_init(r)) return (r->init_result == MMAPQ_ENOENT || r->init_result == MMAPQ_ENOTREADY) ? MMAPQ_ENTRY_END_OF_STREAM : MMAPQ_ENTRY_ERROR;
+    if (!reader_init(r)) {
+        r->last_error = mmapqi_open_error(r->init_result);
+        return r->last_error != 0 ? MMAPQ_ENTRY_ERROR : MMAPQ_ENTRY_END_OF_STREAM;
+    }
     /* Only the upper bound is rejected; a negative index keeps the legacy
      * fall-through to ARCHIVED below. Above MMAPQI_MAX_INDEX the header
      * position would alias an already-written slot. */

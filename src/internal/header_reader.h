@@ -166,6 +166,13 @@ static inline uint64_t mmapqi_header_read_sequential(
 }
 
 /**
+ * mmapqi_header_exists_checked — 1 if a committed header stands at index, 0 if
+ * not. *error is 0, or the code of a read that failed (the answer is then 0).
+ */
+int mmapqi_header_exists_checked(
+    RegionAccessor *header_accessor, Buffer *buf, int64_t index, int *error);
+
+/**
  * header_found — returns 1 if a valid (non-NULL) header exists at index.
  */
 static inline int header_found(

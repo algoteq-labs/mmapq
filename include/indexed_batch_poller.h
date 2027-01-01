@@ -2,6 +2,7 @@
 #define MMAPQ_INDEXED_BATCH_POLLER_H
 
 #include <stdint.h>
+#include "mmap_platform.h"
 #include "poller.h"
 #include "runtime.h"
 #include "indexed_batch_reader.h"
@@ -126,52 +127,63 @@ BatchPollResult mmapq_indexed_batch_poller_poll(
 
 /* ── Cursor positioning ──────────────────────────────────────────────────── */
 
-/**
- * Move the cursor to a specific batch index.
+/*
+ * The four moves return 1 if the cursor stands at the position asked for, else
+ * 0 with the cursor where it was. After a 0, mmapq_indexed_batch_poller_last_error() says why:
  *
- * Returns 1 if the index is valid (>= start_index and not too far ahead).
- * Returns 0 if the index is archived, unreachable, or outside
- * [0, 2^56 - 1] (indices beyond 2^56 - 1 would alias already-written slots),
- * or if p is NULL.
+ *   0      there is no such position;
+ *   other  the MMAPQ_* code of a read that failed: a timeout, a file that
+ *          cannot be read, a queue of the wrong type. Do not poll as if the
+ *          cursor had moved. The same call can be repeated, after a timeout at
+ *          once, otherwise after the cause is fixed (MMAPQ_ESCHEMA and
+ *          MMAPQ_ECORRUPT are final).
  *
- * A mapping timeout does not abort and is not reported: these header reads
- * have no error channel and treat a slot they cannot map as unwritten. So
- * move_to_index returns 0 (except for index == start_index or the current
- * cursor, which need no read), and move_to_end /
- * move_to_last_existing_batch can stop short of the true end.
+ * A queue that does not exist yet is empty: its start, its end and index 0 are
+ * the same position, and moving there succeeds. The position holds: if messages
+ * were written and archived before the queue is first opened here, the next
+ * poll returns MMAPQ_POLL_ARCHIVED. So it does on an archivable queue that was
+ * created with a start index above 0, such as a copy of an archived one. On a
+ * queue created without archiving, the poller starts at its start index
+ * instead. That is the first batch the queue ever held; if the queue is a copy
+ * of a part of another one, nothing reports what the copy left out.
+ *
+ * A poller that has not moved starts at the start index, which it reads when
+ * it first opens the queue. A NULL p returns 0.
  */
+
+/**
+ * mmapq_indexed_batch_poller_move_to_index — move the cursor to batch_index.
+ *
+ * Valid from the start index to one past the last committed batch, where the
+ * poller waits for the next one. An index that is archived, further ahead, or
+ * outside [0, 2^56 - 1] is no such position. A batch that cannot be read is
+ * still a valid position if the one before it is committed: the next poll
+ * reports the error.
+ */
+MMAPQ_CHECK_RESULT
 int mmapq_indexed_batch_poller_move_to_index(MmapqIndexedBatchPoller *p, int64_t batch_index);
 
 /**
- * Move the cursor to one past the last committed batch.
+ * mmapq_indexed_batch_poller_move_to_end — move the cursor to one past the last
+ * committed batch, so that poll() delivers only what is committed later.
  *
- * Subsequent poll() calls will return MMAPQ_POLL_END_OF_STREAM until a new
- * batch is appended. A cursor that is already there stays: the call never
- * moves it back.
- *
- * Returns: 1; 0 if p is NULL. A mapping timeout does not abort:
- * see move_to_index.
+ * Never moves the cursor back.
  */
+MMAPQ_CHECK_RESULT
 int mmapq_indexed_batch_poller_move_to_end(MmapqIndexedBatchPoller *p);
 
 /**
- * Move the cursor to the last committed batch.
- *
- * Unlike move_to_end(), which positions past the last batch, this positions
- * AT the last valid batch so it can be polled immediately.
- *
- * Returns: 1 if a committed batch exists; 0 if the queue is empty or p is
- * NULL. A mapping timeout does not abort: see move_to_index.
+ * mmapq_indexed_batch_poller_move_to_last_existing_batch — move the cursor to the
+ * last committed batch. An empty queue has no such position.
  */
+MMAPQ_CHECK_RESULT
 int mmapq_indexed_batch_poller_move_to_last_existing_batch(MmapqIndexedBatchPoller *p);
 
 /**
- * Move the cursor to the first unarchived batch index.
- *
- * This is the lowest index still available for reading.
- *
- * Returns: 1; 0 if p is NULL.
+ * mmapq_indexed_batch_poller_move_to_start — move the cursor to the start index, the
+ * first batch that is not archived.
  */
+MMAPQ_CHECK_RESULT
 int mmapq_indexed_batch_poller_move_to_start(MmapqIndexedBatchPoller *p);
 
 /* ── Metadata ─────────────────────────────────────────────────────────────── */
@@ -183,6 +195,9 @@ int64_t mmapq_indexed_batch_poller_current_batch_index(const MmapqIndexedBatchPo
 
 /**
  * Return the first unarchived batch index (logical start of readable queue).
+ *
+ * Returns -1 if the queue cannot be read: last_error says why. A queue that
+ * does not exist yet has start index 0.
  */
 int64_t mmapq_indexed_batch_poller_start_index(MmapqIndexedBatchPoller *p);
 
@@ -190,18 +205,19 @@ int64_t mmapq_indexed_batch_poller_start_index(MmapqIndexedBatchPoller *p);
  * Return 1 if a committed batch exists at @p batch_index, 0 otherwise.
  *
  * batch_index outside [0, 2^56 - 1] returns 0 (such indices would alias
- * already-written slots). Does not alter the poller's cursor.
+ * already-written slots). A 0 with last_error set means that the batch could
+ * not be read. Does not alter the poller's cursor.
  */
 int mmapq_indexed_batch_poller_exists(MmapqIndexedBatchPoller *p, int64_t batch_index);
 
 /* ── Error accessor ────────────────────────────────────────────────────────── */
 
 /**
- * mmapq_indexed_batch_poller_last_error — MMAPQ_* code from the most recent MMAPQ_POLL_ERROR.
+ * mmapq_indexed_batch_poller_last_error — why the last call failed: an MMAPQ_* code,
+ * or 0 if it did not fail.
  *
- * Returns 0 if the last poll did not return MMAPQ_POLL_ERROR. The value is cleared
- * to 0 at the start of each poll() call, so it always describes the most
- * recent call. Meaningful only immediately after a poll that returned MMAPQ_POLL_ERROR.
+ * poll(), the moves, start_index() and exists() clear it first, so it belongs
+ * to the last of these calls only. Read it before the next one.
  */
 int mmapq_indexed_batch_poller_last_error(const MmapqIndexedBatchPoller *p);
 

@@ -449,7 +449,7 @@ void test_poller_move_to_end(void)
     mmapq_indexed_appender_append(a, "b", 1);
     mmapq_indexed_appender_append(a, "c", 1);
 
-    mmapq_indexed_poller_move_to_end(p);
+    TEST_ASSERT_EQUAL_INT(1, mmapq_indexed_poller_move_to_end(p));
     TEST_ASSERT_EQUAL_INT64(3, mmapq_indexed_poller_current_index(p));
 
     PollCapture cap = { .directive = MMAPQ_NEXT_ADVANCE };
@@ -508,7 +508,8 @@ void test_poller_move_to_end_never_moves_back(void)
     mmapq_test_hook_header_wrap_inject(WRAP_MAP_TIMED_OUT);
     int moved = mmapq_indexed_poller_move_to_end(p);
     mmapq_test_hook_header_wrap_inject(0);
-    TEST_ASSERT_EQUAL_INT(1, moved);
+    TEST_ASSERT_EQUAL_INT(0, moved);
+    TEST_ASSERT_EQUAL_INT(MMAPQ_ETIMEDOUT, mmapq_indexed_poller_last_error(p));
     TEST_ASSERT_EQUAL_INT64(3, mmapq_indexed_poller_current_index(p));
     TEST_ASSERT_EQUAL_INT(1, mmapq_indexed_poller_move_to_end(p));
     TEST_ASSERT_EQUAL_INT64(6, mmapq_indexed_poller_current_index(p));
@@ -549,8 +550,8 @@ void test_poller_move_to_start(void)
     mmapq_indexed_appender_append(a, "x", 1);
     mmapq_indexed_appender_append(a, "y", 1);
 
-    mmapq_indexed_poller_move_to_end(p);
-    mmapq_indexed_poller_move_to_start(p);
+    TEST_ASSERT_EQUAL_INT(1, mmapq_indexed_poller_move_to_end(p));
+    TEST_ASSERT_EQUAL_INT(1, mmapq_indexed_poller_move_to_start(p));
     TEST_ASSERT_EQUAL_INT64(0, mmapq_indexed_poller_current_index(p));
 
     mmapq_indexed_appender_close(a);

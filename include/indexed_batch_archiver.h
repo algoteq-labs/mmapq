@@ -142,6 +142,9 @@ int mmapq_indexed_batch_archiver_archive_up_to_index(MmapqIndexedBatchArchiver *
 
 /**
  * Return the current start index (first unarchived batch).
+ *
+ * Returns -1 if the queue cannot be read; archivable_checked() then returns
+ * the reason. A queue that does not exist yet has start index 0.
  */
 int64_t mmapq_indexed_batch_archiver_start_index(MmapqIndexedBatchArchiver *a);
 

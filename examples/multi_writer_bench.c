@@ -240,7 +240,7 @@ static void writer_main(Shared *sh, int w, int n, int cpu, int mapper_cpu, int u
     MmapqIndexedPoller *po = NULL;
     if ((rc = mmapq_indexed_queue_create_appender(q, &ap)) != 0) fail(sh, w, "create_appender", rc);
     if ((rc = mmapq_indexed_queue_create_poller(q, &po)) != 0) fail(sh, w, "create_poller", rc);
-    mmapq_indexed_poller_move_to_end(po);
+    if (!mmapq_indexed_poller_move_to_end(po)) fail(sh, w, "move_to_end", mmapq_indexed_poller_last_error(po));
 
     uint32_t *app = malloc(sizeof(uint32_t) * (size_t)iters);
     uint32_t *itt = malloc(sizeof(uint32_t) * (size_t)iters);

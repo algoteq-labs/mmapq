@@ -236,6 +236,18 @@ static inline int mmapqi_meta_init_latches(int rc)
 }
 
 /**
+ * mmapqi_open_error — the error a failed read-only open means to the caller.
+ *
+ * A queue that does not exist, or whose creator has not finished its meta,
+ * holds no message: it reads as empty, not as an error (0). Any other code
+ * is returned unchanged.
+ */
+static inline int mmapqi_open_error(int rc)
+{
+    return rc == MMAPQ_ENOENT || rc == MMAPQ_ENOTREADY ? 0 : rc;
+}
+
+/**
  * mmapqi_queue_meta_close — unmap and free a QueueMeta.
  */
 void mmapqi_queue_meta_close(QueueMeta *m);

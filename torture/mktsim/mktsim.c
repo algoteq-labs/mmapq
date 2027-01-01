@@ -2208,7 +2208,7 @@ static int run_gateway(const char *dir, const char *qname, int gw, uint32_t inc,
              * except under archiving, where the walk starts at the archive
              * line: a record below the line was chopped by the archiver and
              * is re-appended by policy (never committable again — a commit
-             * below the line is EINVAL). On a non-archivable queue a missing
+             * below the line is refused). On a non-archivable queue a missing
              * record is a real mismatch. */
             for (int i = 0; i < nexp; i++) {
                 if (!emark[i]) {

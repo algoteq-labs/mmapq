@@ -1,6 +1,7 @@
 #ifndef QUEUE_LATENCY_PROBE_H
 #define QUEUE_LATENCY_PROBE_H
 
+#include "mmap_platform.h"
 #include "indexed_queue.h"
 #include <stdint.h>
 
@@ -47,9 +48,10 @@ int64_t mmapqi_queue_latency_probe_validation_errors(QueueLatencyProbe *probe);
 
 /**
  * Synchronise the probe with the current state of the queues by
- * moving the response poller to the end.
+ * moving the response poller to the end. Returns 1, or 0 if that failed.
  */
-void mmapqi_queue_latency_probe_move_to_end(QueueLatencyProbe *probe);
+MMAPQ_CHECK_RESULT
+int mmapqi_queue_latency_probe_move_to_end(QueueLatencyProbe *probe);
 
 /**
  * Execute a single round-trip message exchange.
